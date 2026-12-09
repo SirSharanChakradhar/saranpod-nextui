@@ -1,0 +1,7 @@
+{
+  "type": "TOOL",
+  "name": "SaranPod",
+  "version": "v0.1.0",
+  "description": "iOS 27 style Navidrome music player",
+  "platforms": ["tg5040"]
+}

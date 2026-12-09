@@ -1,0 +1,479 @@
+//! Drawing: tiny-skia shapes + fontdue text into one 1024x768 RGBA frame.
+use fontdue::{Font, FontSettings};
+use std::collections::HashMap;
+use tiny_skia::*;
+
+pub const W: u32 = 1024;
+pub const H: u32 = 768;
+pub const RED: u32 = 0xfffa2d48;
+
+pub fn col(argb: u32) -> Color {
+    Color::from_rgba8((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8)
+}
+
+pub fn paint(argb: u32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(col(argb));
+    p.anti_alias = true;
+    p
+}
+
+pub fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let mut pb = PathBuilder::new();
+    // circular-ish corners via cubic beziers (k = 0.5523)
+    let k = r * 0.5523;
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+pub struct Fonts {
+    pub bold: Font,
+    pub semi: Font,
+    pub med: Font,
+    cache: HashMap<(u8, char, u32), (fontdue::Metrics, Vec<u8>)>,
+}
+
+#[derive(Clone, Copy)]
+pub enum F {
+    Bold,
+    Semi,
+    Med,
+}
+
+impl Fonts {
+    pub fn load(dir: &str) -> Fonts {
+        let ld = |n: &str| {
+            let b = std::fs::read(format!("{dir}/{n}")).unwrap_or_else(|_| panic!("font {n}"));
+            Font::from_bytes(b, FontSettings::default()).expect("font")
+        };
+        Fonts { bold: ld("bold.otf"), semi: ld("semibold.otf"), med: ld("medium.otf"), cache: HashMap::new() }
+    }
+    fn font(&self, f: F) -> &Font {
+        match f {
+            F::Bold => &self.bold,
+            F::Semi => &self.semi,
+            F::Med => &self.med,
+        }
+    }
+    pub fn width(&self, f: F, size: f32, s: &str) -> f32 {
+        let font = self.font(f);
+        s.chars().map(|c| font.metrics(c, size).advance_width).sum()
+    }
+    /// Truncate with an ellipsis to fit `w`.
+    pub fn fit(&self, f: F, size: f32, s: &str, w: f32) -> String {
+        if self.width(f, size, s) <= w {
+            return s.to_string();
+        }
+        let font = self.font(f);
+        let ell = font.metrics('…', size).advance_width;
+        let mut acc = 0.0;
+        let mut out = String::new();
+        for c in s.chars() {
+            let a = font.metrics(c, size).advance_width;
+            if acc + a + ell > w {
+                break;
+            }
+            acc += a;
+            out.push(c);
+        }
+        out.trim_end().to_string() + "…"
+    }
+}
+
+pub struct Gfx {
+    pub px: Pixmap,
+    pub fonts: Fonts,
+}
+
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+impl Gfx {
+    pub fn new(fonts: Fonts) -> Gfx {
+        Gfx { px: Pixmap::new(W, H).unwrap(), fonts }
+    }
+
+    pub fn fill(&mut self, argb: u32) {
+        self.px.fill(col(argb));
+    }
+
+    pub fn pill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, argb: u32) {
+        if let Some(p) = rrect(x, y, w, h, r) {
+            self.px.fill_path(&p, &paint(argb), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    pub fn circle(&mut self, cx: f32, cy: f32, r: f32, argb: u32) {
+        if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+            self.px.fill_path(&p, &paint(argb), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
+        for i in 1..=3 {
+            let i = i as f32;
+            self.pill(x - 2.0 * i, y + 4.0 * i, w + 4.0 * i, h + 4.0 * i, r + 3.0 * i, (((16.0 * a) as u32) << 24) & 0xff000000);
+        }
+    }
+
+    /// iOS 27 "Liquid Glass" panel over an already blurred backdrop.
+    pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.shadow(x, y, w, h, r, 1.0);
+        let Some(path) = rrect(x, y, w, h, r) else { return };
+        self.px.fill_path(&path, &paint(0x78161619), FillRule::Winding, Transform::identity(), None);
+        // top sheen
+        if let Some(sh) = LinearGradient::new(
+            Point::from_xy(0.0, y),
+            Point::from_xy(0.0, y + h),
+            vec![GradientStop::new(0.0, col(0x1effffff)), GradientStop::new(0.35, col(0x05ffffff)), GradientStop::new(1.0, col(0x00ffffff))],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let mut p = Paint::default();
+            p.shader = sh;
+            p.anti_alias = true;
+            self.px.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+        }
+        // specular rim, bright at the top-left
+        if let (Some(rim), Some(rp)) = (
+            LinearGradient::new(
+                Point::from_xy(x, y),
+                Point::from_xy(x + w, y + h),
+                vec![GradientStop::new(0.0, col(0x80ffffff)), GradientStop::new(0.45, col(0x1fffffff)), GradientStop::new(1.0, col(0x40ffffff))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ),
+            rrect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, r - 1.0),
+        ) {
+            let mut p = Paint::default();
+            p.shader = rim;
+            p.anti_alias = true;
+            self.px.stroke_path(&rp, &p, &Stroke { width: 2.0, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// Image scaled to fill the rect with rounded corners (aspect: cover).
+    pub fn image(&mut self, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32) {
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        let s = (w / iw).max(h / ih);
+        let tx = x + (w - iw * s) / 2.0;
+        let ty = y + (h - ih * s) / 2.0;
+        let shader = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, alpha, Transform::from_row(s, 0.0, 0.0, s, tx, ty));
+        let mut p = Paint::default();
+        p.shader = shader;
+        p.anti_alias = true;
+        if let Some(path) = rrect(x, y, w, h, r) {
+            self.px.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    pub fn blit(&mut self, img: &Pixmap) {
+        self.px.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, argb: u32) {
+        if let Some(r) = Rect::from_xywh(x, y, w, h) {
+            self.px.fill_rect(r, &paint(argb), Transform::identity(), None);
+        }
+    }
+
+    /// Draw text with baseline at y. Returns the advance width.
+    pub fn text(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, argb: u32, align: Align) -> f32 {
+        let w = self.fonts.width(f, size, s);
+        let mut pen = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        let (cr, cg, cb, ca) = ((argb >> 16) & 255, (argb >> 8) & 255, argb & 255, argb >> 24);
+        let pw = self.px.width() as i32;
+        let ph = self.px.height() as i32;
+        let key_f = f as u8;
+        let sz = (size * 4.0) as u32;
+        for c in s.chars() {
+            let key = (key_f, c, sz);
+            if !self.fonts.cache.contains_key(&key) {
+                let g = self.fonts.font(f).rasterize(c, size);
+                self.fonts.cache.insert(key, g);
+            }
+            let (m, cov) = &self.fonts.cache[&key];
+            let gx = (pen + m.xmin as f32).round() as i32;
+            let gy = (y - m.height as f32 - m.ymin as f32).round() as i32;
+            let data = self.px.data_mut();
+            for row in 0..m.height as i32 {
+                let py = gy + row;
+                if py < 0 || py >= ph {
+                    continue;
+                }
+                for colx in 0..m.width as i32 {
+                    let pxx = gx + colx;
+                    if pxx < 0 || pxx >= pw {
+                        continue;
+                    }
+                    let a = cov[(row * m.width as i32 + colx) as usize] as u32 * ca / 255;
+                    if a == 0 {
+                        continue;
+                    }
+                    let i = ((py * pw + pxx) * 4) as usize;
+                    let ia = 255 - a;
+                    // premultiplied source-over
+                    data[i] = ((cr * a + data[i] as u32 * ia) / 255) as u8;
+                    data[i + 1] = ((cg * a + data[i + 1] as u32 * ia) / 255) as u8;
+                    data[i + 2] = ((cb * a + data[i + 2] as u32 * ia) / 255) as u8;
+                    data[i + 3] = (a + data[i + 3] as u32 * ia / 255) as u8;
+                }
+            }
+            pen += m.advance_width;
+        }
+        w
+    }
+
+    pub fn fit(&self, f: F, size: f32, s: &str, w: f32) -> String {
+        self.fonts.fit(f, size, s, w)
+    }
+
+    // ---- icons (vector, drawn at centre cx, cy with size s)
+
+    fn fill_path(&mut self, pb: PathBuilder, argb: u32) {
+        if let Some(p) = pb.finish() {
+            self.px.fill_path(&p, &paint(argb), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    fn stroke(&mut self, pb: PathBuilder, w: f32, argb: u32) {
+        if let Some(p) = pb.finish() {
+            let st = Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+            self.px.stroke_path(&p, &paint(argb), &st, Transform::identity(), None);
+        }
+    }
+
+    pub fn play(&mut self, cx: f32, cy: f32, s: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        let h = s * 0.5;
+        pb.move_to(cx - h * 0.75, cy - h);
+        pb.line_to(cx + h, cy);
+        pb.line_to(cx - h * 0.75, cy + h);
+        pb.close();
+        self.fill_path(pb, c);
+    }
+    pub fn pause(&mut self, cx: f32, cy: f32, s: f32, c: u32) {
+        let w = s * 0.26;
+        self.pill(cx - s * 0.36, cy - s / 2.0, w, s, w * 0.3, c);
+        self.pill(cx + s * 0.1, cy - s / 2.0, w, s, w * 0.3, c);
+    }
+    pub fn skip(&mut self, cx: f32, cy: f32, s: f32, c: u32, fwd: bool) {
+        let d = if fwd { 1.0 } else { -1.0 };
+        for k in [0.0, 1.0] {
+            let ox = cx + d * (k * s * 0.5 - s * 0.25);
+            let mut pb = PathBuilder::new();
+            pb.move_to(ox - d * s * 0.25, cy - s * 0.32);
+            pb.line_to(ox + d * s * 0.25, cy);
+            pb.line_to(ox - d * s * 0.25, cy + s * 0.32);
+            pb.close();
+            self.fill_path(pb, c);
+        }
+    }
+    pub fn chevron(&mut self, cx: f32, cy: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - 4.0, cy - 9.0);
+        pb.line_to(cx + 4.0, cy);
+        pb.line_to(cx - 4.0, cy + 9.0);
+        self.stroke(pb, 3.5, c);
+    }
+    pub fn note(&mut self, cx: f32, cy: f32, s: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - s * 0.18, cy + s * 0.28);
+        pb.line_to(cx - s * 0.18, cy - s * 0.38);
+        pb.line_to(cx + s * 0.32, cy - s * 0.48);
+        pb.line_to(cx + s * 0.32, cy + s * 0.2);
+        self.stroke(pb, s * 0.09, c);
+        self.circle(cx - s * 0.3, cy + s * 0.3, s * 0.14, c);
+        self.circle(cx + s * 0.2, cy + s * 0.22, s * 0.14, c);
+    }
+    pub fn heart(&mut self, cx: f32, cy: f32, s: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        let r = s * 0.25;
+        pb.move_to(cx, cy + s * 0.42);
+        pb.cubic_to(cx - s * 0.6, cy, cx - s * 0.5, cy - s * 0.45, cx - r * 0.2, cy - s * 0.3);
+        pb.line_to(cx, cy - s * 0.18);
+        pb.line_to(cx + r * 0.2, cy - s * 0.3);
+        pb.cubic_to(cx + s * 0.5, cy - s * 0.45, cx + s * 0.6, cy, cx, cy + s * 0.42);
+        pb.close();
+        self.fill_path(pb, c);
+    }
+    pub fn glyph(&mut self, name: &str, cx: f32, cy: f32, s: f32, c: u32) {
+        match name {
+            "playlist" => {
+                for i in 0..3 {
+                    let y = cy - s * 0.3 + i as f32 * s * 0.28;
+                    self.pill(cx - s * 0.42, y - s * 0.045, s * (if i == 2 { 0.45 } else { 0.7 }), s * 0.09, s * 0.045, c);
+                }
+                self.note(cx + s * 0.25, cy + s * 0.18, s * 0.55, c);
+            }
+            "artist" => {
+                self.circle(cx, cy - s * 0.18, s * 0.2, c);
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.38, cy + s * 0.42);
+                pb.cubic_to(cx - s * 0.38, cy + s * 0.05, cx + s * 0.38, cy + s * 0.05, cx + s * 0.38, cy + s * 0.42);
+                pb.close();
+                self.fill_path(pb, c);
+            }
+            "album" => {
+                let r = s * 0.42;
+                if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+                    let st = Stroke { width: s * 0.08, ..Default::default() };
+                    self.px.stroke_path(&p, &paint(c), &st, Transform::identity(), None);
+                }
+                self.circle(cx, cy, s * 0.1, c);
+            }
+            "recent" => {
+                if let Some(p) = PathBuilder::from_circle(cx, cy, s * 0.4) {
+                    let st = Stroke { width: s * 0.08, ..Default::default() };
+                    self.px.stroke_path(&p, &paint(c), &st, Transform::identity(), None);
+                }
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx, cy - s * 0.22);
+                pb.line_to(cx, cy);
+                pb.line_to(cx + s * 0.16, cy + s * 0.12);
+                self.stroke(pb, s * 0.08, c);
+            }
+            "heart" => self.heart(cx, cy, s * 0.9, c),
+            "shuffle" => {
+                let w = s * 0.08;
+                let mut a = PathBuilder::new();
+                a.move_to(cx - s * 0.42, cy - s * 0.22);
+                a.cubic_to(cx - s * 0.05, cy - s * 0.22, cx + s * 0.05, cy + s * 0.22, cx + s * 0.38, cy + s * 0.22);
+                self.stroke(a, w, c);
+                let mut b = PathBuilder::new();
+                b.move_to(cx - s * 0.42, cy + s * 0.22);
+                b.cubic_to(cx - s * 0.05, cy + s * 0.22, cx + s * 0.05, cy - s * 0.22, cx + s * 0.38, cy - s * 0.22);
+                self.stroke(b, w, c);
+                for sy in [-1.0f32, 1.0] {
+                    let mut t = PathBuilder::new();
+                    t.move_to(cx + s * 0.3, cy + sy * s * 0.22 - s * 0.1);
+                    t.line_to(cx + s * 0.44, cy + sy * s * 0.22);
+                    t.line_to(cx + s * 0.3, cy + sy * s * 0.22 + s * 0.1);
+                    self.stroke(t, w, c);
+                }
+            }
+            "now" => {
+                for (i, h) in [0.5f32, 0.9, 0.65, 0.35].iter().enumerate() {
+                    let x = cx - s * 0.36 + i as f32 * s * 0.24;
+                    self.pill(x - s * 0.06, cy - s * h / 2.0, s * 0.12, s * h, s * 0.06, c);
+                }
+            }
+            "speaker" => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.4, cy - s * 0.14);
+                pb.line_to(cx - s * 0.2, cy - s * 0.14);
+                pb.line_to(cx + s * 0.05, cy - s * 0.38);
+                pb.line_to(cx + s * 0.05, cy + s * 0.38);
+                pb.line_to(cx - s * 0.2, cy + s * 0.14);
+                pb.line_to(cx - s * 0.4, cy + s * 0.14);
+                pb.close();
+                self.fill_path(pb, c);
+            }
+            _ => self.note(cx, cy, s, c),
+        }
+    }
+
+    // ---- status: wifi + battery
+    pub fn wifi(&mut self, cx: f32, cy: f32, on: bool, c: u32) {
+        let c = if on { c } else { (c & 0x00ffffff) | 0x55000000 };
+        for (i, r) in [6.0f32, 12.0, 18.0].iter().enumerate() {
+            let mut pb = PathBuilder::new();
+            let a0 = -2.2f32;
+            let a1 = -0.94f32;
+            if i == 0 {
+                self.circle(cx, cy + 2.0, 3.2, c);
+                continue;
+            }
+            pb.move_to(cx + r * a0.cos(), cy + 4.0 + r * a0.sin());
+            let n = 8;
+            for k in 1..=n {
+                let a = a0 + (a1 - a0) * k as f32 / n as f32;
+                pb.line_to(cx + r * a.cos(), cy + 4.0 + r * a.sin());
+            }
+            self.stroke(pb, 3.2, c);
+        }
+    }
+    pub fn battery(&mut self, x: f32, cy: f32, pct: u32, charging: bool, c: u32) {
+        let (w, h) = (40.0, 19.0);
+        if let Some(p) = rrect(x, cy - h / 2.0, w, h, 5.5) {
+            self.px.stroke_path(&p, &paint((c & 0x00ffffff) | 0x80000000), &Stroke { width: 1.6, ..Default::default() }, Transform::identity(), None);
+        }
+        self.pill(x + w + 2.0, cy - 3.5, 3.0, 7.0, 1.5, (c & 0x00ffffff) | 0x80000000);
+        let fillc = if charging { 0xff34c759 } else if pct <= 20 { 0xffff3b30 } else { c };
+        self.pill(x + 3.0, cy - h / 2.0 + 3.0, (w - 6.0) * pct.min(100) as f32 / 100.0, h - 6.0, 3.0, fillc);
+    }
+}
+
+/// Fast box blur on a small pixmap (3 passes ≈ gaussian), used for backdrops.
+pub fn blur(img: &mut Pixmap, r: i32) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let mut tmp = img.data().to_vec();
+    for _ in 0..3 {
+        for pass in 0..2 {
+            let src = img.data().to_vec();
+            let (outer, inner) = if pass == 0 { (h, w) } else { (w, h) };
+            for o in 0..outer {
+                for ch in 0..4 {
+                    let idx = |i: i32| -> usize {
+                        let i = i.clamp(0, inner - 1);
+                        (if pass == 0 { (o * w + i) * 4 } else { (i * w + o) * 4 }) as usize + ch
+                    };
+                    let mut acc: i32 = (-r..=r).map(|k| src[idx(k)] as i32).sum();
+                    for i in 0..inner {
+                        tmp[idx(i)] = (acc / (2 * r + 1)) as u8;
+                        acc += src[idx(i + r + 1)] as i32 - src[idx(i - r)] as i32;
+                    }
+                }
+            }
+            img.data_mut().copy_from_slice(&tmp);
+        }
+    }
+}
+
+/// Decode JPEG/PNG bytes into a premultiplied pixmap, scaled to fit `max`.
+pub fn decode(bytes: &[u8], max: u32) -> Option<Pixmap> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut px = Pixmap::new(w, h)?;
+    for (d, s) in px.data_mut().chunks_exact_mut(4).zip(rgba.as_raw().chunks_exact(4)) {
+        let a = s[3] as u32;
+        d[0] = (s[0] as u32 * a / 255) as u8;
+        d[1] = (s[1] as u32 * a / 255) as u8;
+        d[2] = (s[2] as u32 * a / 255) as u8;
+        d[3] = s[3];
+    }
+    Some(px)
+}
+
+/// Full-screen blurred, darkened backdrop from a cover.
+pub fn backdrop(cover: &Pixmap) -> Pixmap {
+    let mut small = Pixmap::new(64, 48).unwrap();
+    let s = (64.0 / cover.width() as f32).max(48.0 / cover.height() as f32);
+    let tx = (64.0 - cover.width() as f32 * s) / 2.0;
+    let ty = (48.0 - cover.height() as f32 * s) / 2.0;
+    small.draw_pixmap(0, 0, cover.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(s, 0.0, 0.0, s, tx, ty), None);
+    blur(&mut small, 4);
+    let mut big = Pixmap::new(W, H).unwrap();
+    let k = W as f32 / 64.0;
+    big.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, H as f32 / 48.0), None);
+    big.fill_rect(Rect::from_xywh(0.0, 0.0, W as f32, H as f32).unwrap(), &paint(0x73000000), Transform::identity(), None);
+    big
+}
