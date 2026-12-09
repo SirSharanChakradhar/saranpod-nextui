@@ -43,6 +43,7 @@ enum Row {
     Play,
     Shuffle,
     E(Entry),
+    App(String, String), // name, launch.sh path
 }
 
 #[derive(Clone)]
@@ -105,9 +106,52 @@ struct App {
     backdrop: Option<Pixmap>,
     serial: u64,
     toast: Option<(String, Instant)>,
+    quit: bool,
 }
 
 const ROWS: usize = 7;
+
+fn page(title: &str, rows: Vec<Row>) -> Page {
+    Page { title: title.into(), cover: String::new(), rows, sel: 0, scroll: -1.0, loading: false, error: None, collection: false, serial: 0 }
+}
+
+/// SaranPod's own home (when it is the Brick's home screen).
+fn home_page() -> Page {
+    let m = |t, a, g| Row::Menu(t, a, g);
+    page(
+        "SaranPod",
+        vec![
+            m("Music", "music", "note"),
+            m("Now Playing", "now", "now"),
+            m("Apps", "apps", "apps"),
+            m("Games", "games", "games"),
+            m("Restart", "reboot", "restart"),
+            m("Power Off", "poweroff", "power"),
+        ],
+    )
+}
+
+/// Every NextUI tool pak on the card, by its pak.json name.
+fn apps_page() -> Page {
+    let dir = "/mnt/SDCARD/Tools/tg5040";
+    let mut apps: Vec<(String, String)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let p = e.path();
+                    let file = p.file_name()?.to_str()?.to_string();
+                    let name = file.strip_suffix(".pak")?.to_string();
+                    if name == "SaranPod" || !p.join("launch.sh").exists() {
+                        return None;
+                    }
+                    Some((name, p.join("launch.sh").to_string_lossy().into_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    apps.sort_by_key(|a| a.0.to_lowercase());
+    page("Apps", apps.into_iter().map(|(n, p)| Row::App(n, p)).collect())
+}
 
 impl App {
     fn home() -> Page {
@@ -174,6 +218,17 @@ impl App {
                 "albums" => self.open(t.into(), String::new(), Load::Albums, false),
                 "recent" => self.open(t.into(), String::new(), Load::Recent, false),
                 "starred" => self.open(t.into(), String::new(), Load::Starred, true),
+                "music" => self.stack.push(App::home()),
+                "now" => self.now = self.player.current().is_some(),
+                "apps" => self.stack.push(apps_page()),
+                "games" => {
+                    let _ = std::fs::write("/tmp/saranpod_games", "");
+                    self.quit = true;
+                }
+                "poweroff" | "reboot" => {
+                    let _ = std::fs::write(format!("/tmp/{a}"), "");
+                    self.quit = true;
+                }
                 "shuffle" => {
                     self.toast("Shuffling your library…");
                     let srv = self.srv.clone();
@@ -193,6 +248,10 @@ impl App {
                     self.player.send(Cmd::Play(songs, 0));
                     self.now = true;
                 }
+            }
+            Row::App(_, path) => {
+                let _ = std::fs::write("/tmp/next", format!("'{path}'"));
+                self.quit = true;
             }
             Row::E(e) => match e.kind {
                 Kind::Playlist => self.open(e.title, e.cover, Load::Playlist(e.id), true),
@@ -395,9 +454,15 @@ fn draw_list(g: &mut Gfx, app: &mut App) {
         }
         let ix = cx0 + 50.0;
         let (title, sub, dir) = match &row {
-            Row::Menu(t, _, glyph) => {
+            Row::Menu(t, a, glyph) => {
                 g.glyph(glyph, ix, cyr, 30.0, RED);
-                (t.to_string(), String::new(), *glyph != "shuffle")
+                (t.to_string(), String::new(), !matches!(*a, "shuffle" | "poweroff" | "reboot" | "now"))
+            }
+            Row::App(name, _) => {
+                g.pill(ix - 24.0, cyr - 24.0, 48.0, 48.0, 14.0, 0x26ffffff);
+                let ch: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                g.text(F::Bold, 24.0, &ch, ix, cyr + 9.0, fg, Align::Center);
+                (name.clone(), String::new(), false)
             }
             Row::E(e) => {
                 let cz = (29.0f32).min(row_h / 2.0 - 6.0);
@@ -619,7 +684,7 @@ fn main() {
         srv,
         player,
         sys,
-        stack: vec![App::home()],
+        stack: vec![if std::env::var("SARANPOD_HOME").is_ok() { home_page() } else { App::home() }],
         now: false,
         covers: HashMap::new(),
         asked: HashSet::new(),
@@ -630,7 +695,9 @@ fn main() {
         backdrop: None,
         serial: 0,
         toast: None,
+        quit: false,
     };
+    let home_mode = std::env::var("SARANPOD_HOME").is_ok();
 
     let mut events = sdl.event_pump().unwrap();
     let mut screen_on = true;
@@ -681,7 +748,15 @@ fn main() {
                         drop(st);
                         app.toast("Up Next shuffled");
                     }
-                    B_MENU => break 'run,
+                    B_MENU => {
+                        if home_mode {
+                            // Menu = go home, like the iPod's menu button held
+                            app.now = false;
+                            app.stack.truncate(1);
+                        } else {
+                            break 'run;
+                        }
+                    }
                     _ => {}
                 },
                 Event::JoyHatMotion { state, .. } if screen_on => {
@@ -745,6 +820,9 @@ fn main() {
             }
         }
 
+        if app.quit {
+            break 'run;
+        }
         // ---- background results
         while let Ok(m) = rx.try_recv() {
             dirty = true;

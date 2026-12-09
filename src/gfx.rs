@@ -385,6 +385,42 @@ impl Gfx {
                 pb.close();
                 self.fill_path(pb, c);
             }
+            "apps" => {
+                for k in 0..4 {
+                    let (ox, oy) = ((k % 2) as f32, (k / 2) as f32);
+                    self.pill(cx - s * 0.42 + ox * s * 0.46, cy - s * 0.42 + oy * s * 0.46, s * 0.38, s * 0.38, s * 0.1, c);
+                }
+            }
+            "games" => {
+                self.pill(cx - s * 0.48, cy - s * 0.26, s * 0.96, s * 0.52, s * 0.26, c);
+                let bg = 0xff1c1c20;
+                self.pill(cx - s * 0.32, cy - s * 0.04, s * 0.22, s * 0.08, s * 0.03, bg);
+                self.pill(cx - s * 0.25, cy - s * 0.11, s * 0.08, s * 0.22, s * 0.03, bg);
+                self.circle(cx + s * 0.2, cy - s * 0.06, s * 0.055, bg);
+                self.circle(cx + s * 0.3, cy + s * 0.06, s * 0.055, bg);
+            }
+            "power" | "restart" => {
+                let r = s * 0.36;
+                let mut pb = PathBuilder::new();
+                let (a0, a1) = (-1.1f32 - std::f32::consts::FRAC_PI_2 + 0.0, 4.25f32 - std::f32::consts::FRAC_PI_2);
+                let a0 = if name == "power" { -std::f32::consts::FRAC_PI_2 + 0.55 } else { a0 + 1.2 };
+                let a1 = if name == "power" { 3.0 * std::f32::consts::FRAC_PI_2 - 0.55 } else { a1 + 0.9 };
+                pb.move_to(cx + r * a0.cos(), cy + r * a0.sin());
+                for k in 1..=20 {
+                    let a = a0 + (a1 - a0) * k as f32 / 20.0;
+                    pb.line_to(cx + r * a.cos(), cy + r * a.sin());
+                }
+                self.stroke(pb, s * 0.09, c);
+                if name == "power" {
+                    let mut l = PathBuilder::new();
+                    l.move_to(cx, cy - s * 0.46);
+                    l.line_to(cx, cy - s * 0.08);
+                    self.stroke(l, s * 0.09, c);
+                } else {
+                    let (ex, ey) = (cx + r * a1.cos(), cy + r * a1.sin());
+                    self.circle(ex, ey, s * 0.09, c);
+                }
+            }
             _ => self.note(cx, cy, s, c),
         }
     }
