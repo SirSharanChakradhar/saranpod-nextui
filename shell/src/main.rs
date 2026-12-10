@@ -233,17 +233,28 @@ enum Zone {
     Dock,
 }
 
-const MENU: [(&str, &str, Act); 8] = [
-    ("Recently Played", "recent", Act::Recent),
-    ("Collections", "playlist", Act::Collections),
-    ("Games", "games", Act::Games),
-    ("Apps", "apps", Act::Apps),
-    ("Music", "note", Act::Music),
-    ("Settings", "gear", Act::Settings),
-    ("Restart", "restart", Act::Restart),
-    ("Power Off", "power", Act::PowerOff),
+// (title, fallback glyph, action, Cuscon icon in res/icons/ui)
+const MENU: [(&str, &str, Act, &str); 8] = [
+    ("Recently Played", "recent", Act::Recent, "recent"),
+    ("Collections", "playlist", Act::Collections, "collections"),
+    ("Games", "games", Act::Games, "games"),
+    ("Apps", "apps", Act::Apps, "apps"),
+    ("Music", "note", Act::Music, "music"),
+    ("Settings", "gear", Act::Settings, "settings"),
+    ("Restart", "restart", Act::Restart, "restart"),
+    ("Power Off", "power", Act::PowerOff, "power"),
 ];
-const DOCK: [(&str, &str, Act); 4] = [("Music", "note", Act::Music), ("Games", "games", Act::Games), ("Apps", "apps", Act::Apps), ("Control Centre", "sliders", Act::Control)];
+const DOCK: [(&str, &str, Act, &str); 4] = [
+    ("Music", "note", Act::Music, "music"),
+    ("Games", "games", Act::Games, "games"),
+    ("Apps", "apps", Act::Apps, "apps"),
+    ("Control Centre", "sliders", Act::Control, "control"),
+];
+
+/// Cuscon icon bundled in the pak (res/icons/<kind>/<name>.png), if present.
+fn cus(app: &mut App, kind: &str, name: &str) -> Option<Pixmap> {
+    app.theme.file(&format!("res/icons/{kind}/{name}.png"), 144)
+}
 
 struct App {
     sys: saranpod_ui::sys::Sys,
@@ -400,15 +411,26 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let n = DOCK.len();
     let gap = 112.0;
     let y0 = H as f32 / 2.0 - gap * (n as f32 - 1.0) / 2.0;
-    for (i, (_, glyph, _)) in DOCK.iter().enumerate() {
+    for (i, (_, glyph, _, icon)) in DOCK.iter().enumerate() {
         let y = y0 + i as f32 * gap;
         let on = app.zone == Zone::Dock && app.dock_sel == i;
-        g.circle(cx, y, 34.0, if on { accent } else { 0x26ffffff });
-        g.glyph(glyph, cx, y, 32.0, if on { 0xffffffff } else { 0xe6ffffff });
+        match cus(app, "ui", icon) {
+            Some(img) => {
+                if on {
+                    g.circle(cx, y, 44.0, (accent & 0x00ffffff) | 0xcc000000);
+                }
+                let s = if on { 72.0 } else { 62.0 };
+                g.image(&img, cx - s / 2.0, y - s / 2.0, s, s, 0.0, 1.0);
+            }
+            None => {
+                g.circle(cx, y, 34.0, if on { accent } else { 0x26ffffff });
+                g.glyph(glyph, cx, y, 32.0, if on { 0xffffffff } else { 0xe6ffffff });
+            }
+        }
     }
     if app.zone == Zone::Dock {
         // label chip to the left of the rail
-        let (label, _, _) = DOCK[app.dock_sel];
+        let (label, _, _, _) = DOCK[app.dock_sel];
         let y = y0 + app.dock_sel as f32 * gap;
         let w = g.fonts.width(F::Semi, 20.0, label) + 32.0;
         g.glass(rx - w - 12.0, y - 22.0, w, 44.0, 22.0);
@@ -428,13 +450,16 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     g.text(F::Med, 19.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), mx + 30.0, my + 88.0, 0x99ffffff, Align::Left);
     let rh = 66.0;
     let ry0 = my + 112.0;
-    for (i, (t, glyph, _)) in MENU.iter().enumerate() {
+    for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
         let y = ry0 + i as f32 * rh;
         let on = app.zone == Zone::Menu && app.menu_sel == i;
         if on {
             g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, (rh - 8.0) / 2.0, 0x2effffff);
         }
-        g.glyph(glyph, mx + 52.0, y + rh / 2.0, 28.0, accent);
+        match cus(app, "ui", icon) {
+            Some(img) => g.image(&img, mx + 30.0, y + rh / 2.0 - 22.0, 44.0, 44.0, 0.0, 1.0),
+            None => g.glyph(glyph, mx + 52.0, y + rh / 2.0, 28.0, accent),
+        }
         g.text(F::Semi, 26.0, t, mx + 90.0, y + rh / 2.0 + 9.0, 0xffffffff, Align::Left);
         if on {
             g.chevron(mx + mw - 40.0, y + rh / 2.0, 0xffffffff);
@@ -531,8 +556,8 @@ fn item_row(app: &mut App, it: &Item) -> wd::Row {
         }
         Item::Collection(c) => wd::Row::new(Icon::Glyph("playlist"), c.clone()).chevron(true),
         Item::App(n, _) => {
-            let icon = match app.theme.icon(&format!("{SD}/Tools/tg5040"), n) {
-                Some(img) => Icon::Image(img, 12.0),
+            let icon = match cus(app, "app", n).or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), n)) {
+                Some(img) => Icon::Image(img, 0.0),
                 None => Icon::Letter(n.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
             };
             wd::Row::new(icon, n.clone())

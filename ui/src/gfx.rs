@@ -41,7 +41,23 @@ pub struct Fonts {
     pub semi: Font,
     pub med: Font,
     cache: HashMap<(u8, char, u32), (fontdue::Metrics, Vec<u8>)>,
+    dir: String,
+    /// script fallbacks (Noto), loaded the first time a title needs them
+    fallback: Vec<(u32, u32, &'static str, std::cell::OnceCell<Option<(Font, Font)>>)>,
 }
+
+/// Unicode ranges SF Pro doesn't cover → Noto font file prefix in res/fonts/fallback.
+const FALLBACK: &[(u32, u32, &str)] = &[
+    (0x0E00, 0x0E7F, "thai"),
+    (0x0E80, 0x0EFF, "lao"),
+    (0x1780, 0x17FF, "khmer"),
+    (0x1000, 0x109F, "myanmar"),
+    (0x0900, 0x097F, "devanagari"),
+    (0x0B80, 0x0BFF, "tamil"),
+    (0x0C00, 0x0C7F, "telugu"),
+    (0x0C80, 0x0CFF, "kannada"),
+    (0x0000, 0x2FFF, "latin"),
+];
 
 #[derive(Clone, Copy)]
 pub enum F {
@@ -56,30 +72,56 @@ impl Fonts {
             let b = std::fs::read(format!("{dir}/{n}")).unwrap_or_else(|_| panic!("font {n}"));
             Font::from_bytes(b, FontSettings::default()).expect("font")
         };
-        Fonts { bold: ld("bold.otf"), semi: ld("semibold.otf"), med: ld("medium.otf"), cache: HashMap::new() }
+        let fallback = FALLBACK.iter().map(|&(a, b, n)| (a, b, n, std::cell::OnceCell::new())).collect();
+        Fonts { bold: ld("bold.otf"), semi: ld("semibold.otf"), med: ld("medium.otf"), cache: HashMap::new(), dir: dir.to_string(), fallback }
     }
-    fn font(&self, f: F) -> &Font {
+    fn primary(&self, f: F) -> &Font {
         match f {
             F::Bold => &self.bold,
             F::Semi => &self.semi,
             F::Med => &self.med,
         }
     }
+    /// The font that has a glyph for `c`: SF Pro, else a Noto fallback for its script.
+    fn font_for(&self, f: F, c: char) -> &Font {
+        let p = self.primary(f);
+        if c.is_whitespace() || p.lookup_glyph_index(c) != 0 {
+            return p;
+        }
+        let u = c as u32;
+        for (a, b, name, cell) in &self.fallback {
+            if u < *a || u > *b {
+                continue;
+            }
+            let pair = cell.get_or_init(|| {
+                let ld = |w: &str| {
+                    let bytes = std::fs::read(format!("{}/fallback/{name}-{w}.ttf", self.dir)).ok()?;
+                    Font::from_bytes(bytes, FontSettings::default()).ok()
+                };
+                Some((ld("regular")?, ld("bold")?))
+            });
+            if let Some((reg, bold)) = pair {
+                let font = if matches!(f, F::Med) { reg } else { bold };
+                if font.lookup_glyph_index(c) != 0 {
+                    return font;
+                }
+            }
+        }
+        p
+    }
     pub fn width(&self, f: F, size: f32, s: &str) -> f32 {
-        let font = self.font(f);
-        s.chars().map(|c| font.metrics(c, size).advance_width).sum()
+        s.chars().map(|c| self.font_for(f, c).metrics(c, size).advance_width).sum()
     }
     /// Truncate with an ellipsis to fit `w`.
     pub fn fit(&self, f: F, size: f32, s: &str, w: f32) -> String {
         if self.width(f, size, s) <= w {
             return s.to_string();
         }
-        let font = self.font(f);
-        let ell = font.metrics('…', size).advance_width;
+        let ell = self.primary(f).metrics('…', size).advance_width;
         let mut acc = 0.0;
         let mut out = String::new();
         for c in s.chars() {
-            let a = font.metrics(c, size).advance_width;
+            let a = self.font_for(f, c).metrics(c, size).advance_width;
             if acc + a + ell > w {
                 break;
             }
@@ -206,7 +248,7 @@ impl Gfx {
         for c in s.chars() {
             let key = (key_f, c, sz);
             if !self.fonts.cache.contains_key(&key) {
-                let g = self.fonts.font(f).rasterize(c, size);
+                let g = self.fonts.font_for(f, c).rasterize(c, size);
                 self.fonts.cache.insert(key, g);
             }
             let (m, cov) = &self.fonts.cache[&key];

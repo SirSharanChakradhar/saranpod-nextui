@@ -37,6 +37,11 @@ impl Theme {
         px
     }
 
+    /// Any PNG file (cached).
+    pub fn file(&mut self, path: &str, max: u32) -> Option<Pixmap> {
+        self.load_png(path.to_string(), max)
+    }
+
     /// Icon for an item `name` that lives in folder `parent` (theme: parent/.media/name.png).
     pub fn icon(&mut self, parent: &str, name: &str) -> Option<Pixmap> {
         self.load_png(format!("{parent}/.media/{name}.png"), 600)
