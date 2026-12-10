@@ -555,6 +555,33 @@ impl Gfx {
                 self.fill_path(pb, 0xff1c1c20);
                 self.circle(cx + s * 0.2, cy - s * 0.16, s * 0.07, 0xff1c1c20);
             }
+            "search" => {
+                self.arc(cx - s * 0.08, cy - s * 0.08, s * 0.26, 0.0, std::f32::consts::TAU, s * 0.1, c);
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx + s * 0.12, cy + s * 0.12);
+                pb.line_to(cx + s * 0.36, cy + s * 0.36);
+                self.stroke(pb, s * 0.11, c);
+            }
+            "plus" => {
+                self.pill(cx - s * 0.32, cy - s * 0.05, s * 0.64, s * 0.1, s * 0.05, c);
+                self.pill(cx - s * 0.05, cy - s * 0.32, s * 0.1, s * 0.64, s * 0.05, c);
+            }
+            "moon" => {
+                // crescent: a disc with a second disc cut out of it
+                let sz = s.ceil() as u32 + 4;
+                if let Some(mut pm) = Pixmap::new(sz, sz) {
+                    let o = sz as f32 / 2.0;
+                    let mut p = paint(c);
+                    if let Some(path) = PathBuilder::from_circle(o, o, s * 0.36) {
+                        pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+                    }
+                    p.blend_mode = BlendMode::Clear;
+                    if let Some(path) = PathBuilder::from_circle(o + s * 0.2, o - s * 0.16, s * 0.3) {
+                        pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+                    }
+                    self.px.draw_pixmap((cx - o) as i32, (cy - o) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                }
+            }
             "headphones" => {
                 let mut pb = PathBuilder::new();
                 let r = s * 0.36;
@@ -651,16 +678,156 @@ impl Gfx {
             }
         }
         self.pill(x + w + 2.5, cy - 4.5, 3.5, 9.0, 1.75, (c & 0x00ffffff) | 0x66000000);
+        // digits like iOS: dark over the filled part, white over the empty part
         let t = pct.min(100).to_string();
-        let dark = charging || pct > 40;
-        let tc = if dark { 0xff000000 } else { c };
+        let on_fill = if !charging && pct <= 20 { 0xffffffff } else { 0xff000000 };
         let tw = self.fonts.width(F::Bold, 17.0, &t);
         let bolt = if charging { 9.0 } else { 0.0 };
         let tx = x + w / 2.0 - (tw + bolt) / 2.0;
-        self.text(F::Bold, 17.0, &t, tx, cy + 6.0, tc, Align::Left);
-        if charging {
-            self.glyph("bolt", tx + tw + 5.0, cy, 13.0, tc);
+        let draw = |g: &mut Gfx, tc: u32| {
+            g.text(F::Bold, 17.0, &t, tx, cy + 6.0, tc, Align::Left);
+            if charging {
+                g.glyph("bolt", tx + tw + 5.0, cy, 13.0, tc);
+            }
+        };
+        draw(self, c);
+        let (pw, ph) = (self.px.width() as i32, self.px.height() as i32);
+        let (rx0, ry0, rx1, ry1) = ((x as i32).max(0), (y as i32).max(0), ((x + w) as i32 + 1).min(pw), ((y + h) as i32 + 1).min(ph));
+        let saved: Vec<u8> = (ry0..ry1).flat_map(|yy| self.px.data()[((yy * pw + rx0) * 4) as usize..((yy * pw + rx1) * 4) as usize].to_vec()).collect();
+        draw(self, on_fill);
+        let split = (x + fw) as i32;
+        let row = ((rx1 - rx0) * 4) as usize;
+        for (k, yy) in (ry0..ry1).enumerate() {
+            for xx in split.max(rx0)..rx1 {
+                let di = ((yy * pw + xx) * 4) as usize;
+                let si = k * row + ((xx - rx0) * 4) as usize;
+                self.px.data_mut()[di..di + 4].copy_from_slice(&saved[si..si + 4]);
+            }
         }
+    }
+
+    /// Vertical gradient rectangle (top colour → bottom colour), smooth.
+    pub fn vgradient(&mut self, x: f32, y: f32, w: f32, h: f32, top: u32, bottom: u32) {
+        if let (Some(r), Some(sh)) = (
+            Rect::from_xywh(x, y, w, h),
+            LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x, y + h), vec![GradientStop::new(0.0, col(top)), GradientStop::new(1.0, col(bottom))], SpreadMode::Pad, Transform::identity()),
+        ) {
+            let mut p = Paint::default();
+            p.shader = sh;
+            self.px.fill_rect(r, &p, Transform::identity(), None);
+        }
+    }
+
+    /// The new Apple Music style app icon: pink→red squircle, glassy sheen, white notes.
+    pub fn music_app_icon(&mut self, x: f32, y: f32, s: f32) {
+        let r = s * 0.23;
+        if let Some(p) = rrect(x, y, s, s, r) {
+            if let Some(sh) = LinearGradient::new(
+                Point::from_xy(x, y),
+                Point::from_xy(x, y + s),
+                vec![GradientStop::new(0.0, col(0xffff6482)), GradientStop::new(1.0, col(0xfff5243f))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let mut pt = Paint::default();
+                pt.shader = sh;
+                pt.anti_alias = true;
+                self.px.fill_path(&p, &pt, FillRule::Winding, Transform::identity(), None);
+            }
+            // glass sheen on the top half + rim
+            if let Some(sh) = LinearGradient::new(
+                Point::from_xy(x, y),
+                Point::from_xy(x, y + s * 0.6),
+                vec![GradientStop::new(0.0, col(0x4dffffff)), GradientStop::new(1.0, col(0x00ffffff))],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let mut pt = Paint::default();
+                pt.shader = sh;
+                pt.anti_alias = true;
+                self.px.fill_path(&p, &pt, FillRule::Winding, Transform::identity(), None);
+            }
+            self.px.stroke_path(&p, &paint(0x40ffffff), &Stroke { width: 1.5, ..Default::default() }, Transform::identity(), None);
+        }
+        // beamed eighth notes
+        let wc = 0xffffffff;
+        let (h1, h2) = ((x + s * 0.33, y + s * 0.70), (x + s * 0.67, y + s * 0.62));
+        let hr = s * 0.105;
+        let sw = s * 0.065;
+        let (t1, t2) = (y + s * 0.27, y + s * 0.19);
+        self.pill(h1.0 + hr - sw, t1, sw, h1.1 - t1, sw / 2.0, wc);
+        self.pill(h2.0 + hr - sw, t2, sw, h2.1 - t2, sw / 2.0, wc);
+        let mut pb = PathBuilder::new();
+        pb.move_to(h1.0 + hr - sw, t1);
+        pb.line_to(h2.0 + hr, t2);
+        pb.line_to(h2.0 + hr, t2 + s * 0.12);
+        pb.line_to(h1.0 + hr - sw, t1 + s * 0.12);
+        pb.close();
+        self.fill_path(pb, wc);
+        self.circle(h1.0, h1.1, hr, wc);
+        self.circle(h2.0, h2.1, hr, wc);
+    }
+
+    /// iOS 27 Liquid Glass text: see-through fill with a bright bevelled rim (like the
+    /// lock-screen clock). Returns the text width.
+    pub fn glass_text(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, tint: u32, align: Align) -> f32 {
+        let w = self.fonts.width(f, size, s);
+        let left = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        let pad = 6.0;
+        let (lw, lh) = ((w + 2.0 * pad).ceil() as u32, (size * 1.4).ceil() as u32);
+        let (ox, oy) = ((left - pad).floor() as i32, (y - size * 1.1).floor() as i32);
+        let Some(layer) = Pixmap::new(lw.max(1), lh.max(1)) else { return w };
+        // draw the text alone into a layer to get its shape
+        let saved = std::mem::replace(&mut self.px, layer);
+        self.text(f, size, s, left - ox as f32, y - oy as f32, 0xffffffff, Align::Left);
+        let layer = std::mem::replace(&mut self.px, saved);
+        let a = |xx: i32, yy: i32| -> f32 {
+            if xx < 0 || yy < 0 || xx >= lw as i32 || yy >= lh as i32 { 0.0 } else { layer.data()[((yy * lw as i32 + xx) * 4 + 3) as usize] as f32 / 255.0 }
+        };
+        let d = (size / 40.0).round().max(1.0) as i32; // bevel depth
+        let (tr, tg, tb) = (((tint >> 16) & 255) as f32, ((tint >> 8) & 255) as f32, (tint & 255) as f32);
+        let (pw, ph) = (self.px.width() as i32, self.px.height() as i32);
+        let data = self.px.data_mut();
+        for yy in 0..lh as i32 {
+            let vy = yy as f32 / lh as f32; // 0 top → 1 bottom
+            for xx in 0..lw as i32 {
+                let c = a(xx, yy);
+                if c <= 0.0 {
+                    continue;
+                }
+                let (px_, py_) = (ox + xx, oy + yy);
+                if px_ < 0 || py_ < 0 || px_ >= pw || py_ >= ph {
+                    continue;
+                }
+                let rim = (c - a(xx - d, yy - d)).max(0.0); // lit top-left edges
+                let shade = (c - a(xx + d, yy + d)).max(0.0); // bottom-right edges
+                let body = 0.42 + 0.3 * (1.0 - vy); // brighter at the top
+                let i = ((py_ * pw + px_) * 4) as usize;
+                let (dr, dg, db) = (data[i] as f32, data[i + 1] as f32, data[i + 2] as f32);
+                // tinted translucent body
+                let ab = body * c;
+                let mut r = dr + (tr - dr) * ab;
+                let mut g_ = dg + (tg - dg) * ab;
+                let mut b = db + (tb - db) * ab;
+                // bright rim and a soft inner shadow
+                let ar = (rim * 0.85).min(1.0);
+                r += (255.0 - r) * ar;
+                g_ += (255.0 - g_) * ar;
+                b += (255.0 - b) * ar;
+                let as_ = shade * 0.2;
+                r *= 1.0 - as_;
+                g_ *= 1.0 - as_;
+                b *= 1.0 - as_;
+                data[i] = r.clamp(0.0, 255.0) as u8;
+                data[i + 1] = g_.clamp(0.0, 255.0) as u8;
+                data[i + 2] = b.clamp(0.0, 255.0) as u8;
+            }
+        }
+        w
     }
 }
 

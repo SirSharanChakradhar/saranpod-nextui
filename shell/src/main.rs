@@ -59,9 +59,12 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 6] = [("battery", "Battery"), ("calendar", "Calendar"), ("clock", "Clock"), ("storage", "Storage"), ("wifi", "Wi-Fi"), ("system", "System")];
+const WIDGETS: [(&str, &str); 7] =
+    [("clock", "Clock"), ("world", "World Clock"), ("calendar", "Calendar"), ("battery", "Battery"), ("storage", "Storage"), ("wifi", "Wi-Fi"), ("system", "System")];
+const NW: usize = WIDGETS.len();
+const WCOLS: usize = 4;
 /// Settings shown on the Widgets page, under the widgets.
-const WSETTINGS: [&str; 3] = ["clock12", "accent", "wallpaper"];
+const WSETTINGS: [&str; 5] = ["clock12", "accent", "wallpaper", "widget", "player"];
 
 #[derive(Default, Clone)]
 struct Stats {
@@ -71,6 +74,8 @@ struct Stats {
     mem_pct: f32,
     temp: f32,
     uptime: u64,
+    ssid: String,
+    bt_on: bool,
 }
 
 impl Stats {
@@ -102,6 +107,9 @@ impl Stats {
         let (tot, avail) = (kb("MemTotal:"), kb("MemAvailable:"));
         st.mem_pct = if tot > 0.0 { 100.0 * (1.0 - avail / tot) } else { 0.0 };
         st.temp = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0) / 1000.0;
+        let link = std::process::Command::new("iw").args(["dev", "wlan0", "link"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        st.ssid = link.lines().find_map(|l| l.trim().strip_prefix("SSID: ").map(String::from)).unwrap_or_default();
+        st.bt_on = std::fs::read_to_string(format!("{SD}/.userdata/shared/minuisettings.txt")).unwrap_or_default().lines().any(|l| l.trim() == "bluetooth=1");
         st.uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|v| v.split('.').next().and_then(|x| x.parse().ok())).unwrap_or(0);
         st
     }
@@ -313,7 +321,6 @@ enum Act {
     Games,
     Apps,
     Music,
-    NowPlaying,
     Settings,
     Restart,
     PowerOff,
@@ -372,8 +379,41 @@ fn cus(app: &mut App, kind: &str, name: &str) -> Option<Pixmap> {
     app.theme.file(&format!("res/icons/{kind}/{name}.png"), 144)
 }
 
+/// Names in the full Cuscon pack (res/cuscon/index.txt), loaded once.
+fn cuscon_index() -> &'static Vec<String> {
+    static IDX: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IDX.get_or_init(|| std::fs::read_to_string("res/cuscon/index.txt").unwrap_or_default().lines().map(String::from).collect())
+}
+
+/// Find a Cuscon icon for an app name: "Moonlight" → moonlight, "Pak Store" → pak_store, …
+fn cuscon_match(name: &str) -> Option<String> {
+    let idx = cuscon_index();
+    let norm: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let words: Vec<&str> = norm.split('_').filter(|w| !w.is_empty()).collect();
+    let joined = words.join("_");
+    let compact: String = words.concat();
+    if let Some(n) = idx.iter().find(|n| **n == joined || n.replace('_', "") == compact) {
+        return Some(n.clone());
+    }
+    // every word of the name appears in the icon name (shortest wins)
+    let long: Vec<&&str> = words.iter().filter(|w| w.len() >= 3).collect();
+    if !long.is_empty() {
+        if let Some(n) = idx.iter().filter(|n| long.iter().all(|w| n.contains(**w))).min_by_key(|n| n.len()) {
+            return Some(n.clone());
+        }
+        // an icon named exactly after the main word ("Remote Terminal" → terminal)
+        if let Some(n) = long.iter().rev().find_map(|w| idx.iter().find(|n| n.as_str() == **w)) {
+            return Some(n.clone());
+        }
+    }
+    None
+}
+
 fn app_icon(app: &mut App, name: &str) -> Option<Pixmap> {
-    cus(app, "app", name).or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), name))
+    cus(app, "app", name)
+        .or_else(|| cuscon_match(name).and_then(|n| app.theme.file(&format!("res/cuscon/{n}.png"), 144)))
+        .or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), name))
+        .or_else(|| app.theme.file("res/cuscon/app_launcher.png", 144))
 }
 
 struct App {
@@ -393,7 +433,12 @@ struct App {
     art_path: String,
     art: Option<Pixmap>,
     art_bg: Option<Pixmap>, // blurred cover, fills the music widget
-    cc: Option<usize>, // Control Centre open: 0 volume, 1 brightness, 2 restart, 3 power off
+    cc: Option<usize>, // Control Centre open: selected tile (see cc_items)
+    cc_confirm: Option<(usize, Instant)>, // restart / power off need a second press
+    sleep_req: bool,
+    now: bool,          // the theme's own Now Playing screen
+    np_style: usize,    // Now Playing style (shared with SaranPod Music)
+    widget_style: usize, // Home music widget style
     toast: Option<(String, Instant)>,
     quit: bool,
 }
@@ -456,7 +501,6 @@ impl App {
             }
             Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None }),
             Act::Music => self.open_music(false),
-            Act::NowPlaying => self.open_music(true),
             Act::Settings => {
                 let items = vec![Item::Setting("accent"), Item::Setting("wallpaper"), Item::Setting("nextui"), Item::Setting("about")];
                 self.push("Settings", "‹ Home", items, None, false);
@@ -530,6 +574,10 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 
 /// App icon (Cuscon / theme / letter tile) of size `s` with its top-left at (x, y).
 fn draw_app_icon(g: &mut Gfx, app: &mut App, kind: &str, name: &str, x: f32, y: f32, s: f32) {
+    if kind == "ui" && name == "music" {
+        g.music_app_icon(x + s * 0.04, y + s * 0.04, s * 0.92);
+        return;
+    }
     if kind == "sys" {
         // console art from the NextUI theme, fitted (it isn't square)
         if let Some(img) = app.theme.icon(&format!("{SD}/Roms"), name) {
@@ -571,7 +619,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     // ---- menu widget
     let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
     g.glass(mx, my, mw, mh, 40.0);
-    g.text(F::Bold, 40.0, "SaranPod", mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
+    g.glass_text(F::Bold, 44.0, "SaranPod", mx + 30.0, my + 64.0, 0xffffffff, Align::Left);
     g.text(F::Med, 23.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), mx + 30.0, my + 96.0, 0x99ffffff, Align::Left);
     let rh = 70.0;
     let ry0 = my + 116.0;
@@ -581,9 +629,13 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         if on {
             g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, (rh - 8.0) / 2.0, 0x33ffffff);
         }
-        match cus(app, "ui", icon) {
-            Some(img) => g.image(&img, mx + 28.0, y + rh / 2.0 - 25.0, 50.0, 50.0, 0.0, 1.0),
-            None => g.glyph(glyph, mx + 53.0, y + rh / 2.0, 30.0, accent),
+        if *icon == "music" {
+            draw_app_icon(g, app, "ui", "music", mx + 28.0, y + rh / 2.0 - 25.0, 50.0);
+        } else {
+            match cus(app, "ui", icon) {
+                Some(img) => g.image(&img, mx + 28.0, y + rh / 2.0 - 25.0, 50.0, 50.0, 0.0, 1.0),
+                None => g.glyph(glyph, mx + 53.0, y + rh / 2.0, 30.0, accent),
+            }
         }
         g.text(F::Semi, 30.0, t, mx + 96.0, y + rh / 2.0 + 10.0, 0xffffffff, Align::Left);
         if on {
@@ -600,7 +652,9 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     if app.zone == Zone::Music {
         g.focus(ux, uy, uw, uh, 40.0);
     }
-    match app.art_bg.clone().filter(|_| app.music.song.is_some()) {
+    // widget style: 0 Cover (blurred artwork), 1 Glass, 2 Minimal (no artwork, big type)
+    let wstyle = app.widget_style;
+    match app.art_bg.clone().filter(|_| app.music.song.is_some() && wstyle == 0) {
         Some(bg) => {
             g.shadow(ux, uy, uw, uh, 40.0, 2.0);
             g.image(&bg, ux, uy, uw, uh, 40.0, 1.0);
@@ -630,6 +684,17 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                 ty = ay;
                 align = Align::Left;
             }
+            if wstyle == 2 {
+                // Minimal: big type, no artwork
+                let (mx2, mw2) = (ux + 30.0, uw - 60.0);
+                let (ts, as_) = if xl { (50.0, 30.0) } else { (40.0, 26.0) };
+                let top = uy + if xl { 120.0 } else { 40.0 };
+                g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, mx2, top, accent, Align::Left);
+                let t = g.fit(F::Bold, ts, &sg.title, mw2);
+                g.text(F::Bold, ts, &t, mx2, top + ts + 14.0, 0xffffffff, Align::Left);
+                let a = g.fit(F::Semi, as_, &sg.artist, mw2);
+                g.text(F::Semi, as_, &a, mx2, top + ts + as_ + 26.0, 0xb3ffffff, Align::Left);
+            } else {
             g.shadow(ax, ay, cs, cs, 20.0, 1.5);
             match app.art.clone() {
                 Some(img) => g.image(&img, ax, ay, cs, cs, 20.0, 1.0),
@@ -648,6 +713,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             if !xl && !sg.album.is_empty() && sg.album != sg.title {
                 let al = g.fit(F::Med, 21.0, &sg.album, tw);
                 g.text(F::Med, 21.0, &al, tx, ty + 134.0, 0x80ffffff, Align::Left);
+            }
             }
             let dur = st.duration.max(1.0);
             let (px, pw, py) = (ux + 26.0, uw - 52.0, uy + uh - if xl { 150.0 } else { 98.0 });
@@ -801,8 +867,14 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
     let total: usize = cats.iter().map(|c| c.1.len()).sum();
     match open {
         None => {
-            wd::header(g, "App Library", "‹ Home", true, accent, None, Some(total));
+            // iOS: a glass "search" bar that says App Library
+            let _ = total;
             page_dots(g, 2);
+            let (bx, bw) = (180.0f32, W as f32 - 360.0);
+            g.glass(bx, 74.0, bw, 62.0, 31.0);
+            let tw = g.fonts.width(F::Semi, 28.0, "App Library");
+            g.glyph("search", W as f32 / 2.0 - tw / 2.0 - 26.0, 105.0, 30.0, 0xffffffff);
+            g.text(F::Semi, 28.0, "App Library", W as f32 / 2.0 - tw / 2.0 + 4.0, 115.0, 0xffffffff, Align::Left);
             let (tw, gap, rowh) = (210.0f32, 40.0f32, 270.0f32);
             let x0 = (W as f32 - (LIB_COLS as f32 * tw + (LIB_COLS as f32 - 1.0) * gap)) / 2.0;
             let first_row = (sel / LIB_COLS).saturating_sub(1);
@@ -818,13 +890,24 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                     g.focus(x, y, tw, tw, 40.0);
                 }
                 g.glass(x, y, tw, tw, 40.0);
+                // iOS folder: 3 big icons, and the 4th corner holds a mini 2×2 of the rest
                 let (isz, pad) = (78.0f32, 18.0f32);
-                for (k, (an, cmd)) in list.iter().take(4).enumerate() {
-                    let ix = x + pad + (k % 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
-                    let iy = y + pad + (k / 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
-                    match cmd.strip_prefix("sys:") {
-                        Some(f) => draw_app_icon(g, app, "sys", f, ix, iy, isz),
-                        None => draw_app_icon(g, app, "app", an, ix, iy, isz),
+                let step = tw - 2.0 * pad - isz;
+                let big = if list.len() > 4 { 3 } else { list.len() };
+                let slot = |k: usize| (x + pad + (k % 2) as f32 * step, y + pad + (k / 2) as f32 * step);
+                let draw_one = |g: &mut Gfx, app: &mut App, e: &AppEntry, ix: f32, iy: f32, sz: f32| match e.1.strip_prefix("sys:") {
+                    Some(f) => draw_app_icon(g, app, "sys", f, ix, iy, sz),
+                    None => draw_app_icon(g, app, "app", &e.0, ix, iy, sz),
+                };
+                for k in 0..big {
+                    let (ix, iy) = slot(k);
+                    draw_one(g, app, &list[k], ix, iy, isz);
+                }
+                if list.len() > 4 {
+                    let (ix, iy) = slot(3);
+                    let m = (isz - 8.0) / 2.0;
+                    for (j, e) in list.iter().skip(3).take(4).enumerate() {
+                        draw_one(g, app, e, ix + (j % 2) as f32 * (m + 8.0), iy + (j / 2) as f32 * (m + 8.0), m);
                     }
                 }
                 let label = g.fit(F::Semi, 24.0, name, tw + 30.0);
@@ -874,9 +957,73 @@ fn gb(v: f64) -> String {
     if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") }
 }
 
+/// (hour, minute, second) at UTC offset `off` seconds; None = local time.
+fn time_at(off: Option<i64>) -> (i32, i32, i32, i64) {
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let local_off = tm.tm_gmtoff;
+        if let Some(o) = off {
+            let t2 = t + o as libc::time_t;
+            libc::gmtime_r(&t2, &mut tm);
+        }
+        (tm.tm_hour, tm.tm_min, tm.tm_sec, local_off)
+    }
+}
+
+/// City code of the device's time zone (Australia/Brisbane → BRI).
+fn local_city() -> String {
+    std::fs::read_link("/tmp/localtime")
+        .or_else(|_| std::fs::read_link("/etc/localtime"))
+        .ok()
+        .and_then(|p| p.file_name().map(|f| f.to_string_lossy().replace('_', " ")))
+        .map(|c| c.chars().take(3).collect::<String>().to_uppercase())
+        .unwrap_or_else(|| "HOME".into())
+}
+
+/// iOS 27 clock widget: white face, ring of second ticks, huge black digits.
+fn clock_face(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32, city: &str, off: Option<i64>, clock12: bool) {
+    g.shadow(x, y, w, h, 36.0, 1.5);
+    g.pill(x, y, w, h, 36.0, 0xfff7f7f5);
+    let (hh, mm, ss, local_off) = time_at(off);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (a, b) = (w / 2.0 - 12.0, h / 2.0 - 12.0);
+    for k in 0..60 {
+        let th = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k as f32 / 60.0;
+        let (c, s) = (th.cos(), th.sin());
+        // point on a squircle, so the ring follows the rounded corners
+        let n = 4.0f32;
+        let r = 1.0 / ((c.abs() / a).powf(n) + (s.abs() / b).powf(n)).powf(1.0 / n);
+        let len = if k % 5 == 0 { 15.0 } else { 11.0 };
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(cx + c * r, cy + s * r);
+        pb.line_to(cx + c * (r - len), cy + s * (r - len));
+        let col = if k <= ss as usize { 0xff1c1c1e } else { 0x40000000 };
+        if let Some(path) = pb.finish() {
+            g.px.stroke_path(&path, &gfx::paint(col), &tiny_skia::Stroke { width: 2.6, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+        }
+    }
+    let h12 = if clock12 { (hh + 11) % 12 + 1 } else { hh };
+    let t = format!("{h12}:{mm:02}");
+    let size = (h * 0.38).min(w * 0.3);
+    g.text(F::Semi, 19.0, city, cx, y + h * 0.3, 0xff8e8e93, Align::Center);
+    g.text(F::Bold, size, &t, cx, cy + size * 0.36, 0xff000000, Align::Center);
+    if let Some(o) = off {
+        let d = (o - local_off) / 60;
+        let sign = if d < 0 { "-" } else { "+" };
+        g.text(F::Semi, 18.0, &format!("{sign}{}:{:02}", d.abs() / 60, d.abs() % 60), cx, y + h * 0.84, 0xff8e8e93, Align::Center);
+    }
+}
+
 /// One widget, drawn to fit the rect (used on Home and on the Widgets page).
 fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h: f32) {
     let accent = app.theme.accent;
+    if kind == "clock" || kind == "world" {
+        let (city, off) = if kind == "clock" { (local_city(), None) } else { ("CHE".to_string(), Some(5 * 3600 + 1800)) };
+        clock_face(g, x, y, w, h, &city, off, app.cfg.clock12);
+        return;
+    }
     g.glass(x, y, w, h, 36.0);
     let cx = x + w / 2.0;
     let st = app.stats.clone();
@@ -893,7 +1040,7 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
         "calendar" => {
             let (wd_, d, mo) = saranpod_ui::date();
             g.text(F::Semi, 22.0, &DAYS[wd_ as usize % 7].to_uppercase(), cx, y + 44.0, accent, Align::Center);
-            g.text(F::Bold, h * 0.46, &d.to_string(), cx, y + h * 0.72, 0xffffffff, Align::Center);
+            g.glass_text(F::Bold, h * 0.5, &d.to_string(), cx, y + h * 0.74, 0xffffffff, Align::Center);
             g.text(F::Med, 20.0, MONTHS[mo as usize % 12], cx, y + h - 18.0, 0x99ffffff, Align::Center);
         }
         "clock" => {
@@ -961,9 +1108,10 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
     page_dots(g, 0);
     wd::header(g, "Widgets", "A adds to Home (up to 2) · ✓ = on Home", false, accent, None, None);
-    let (cw, ch, gap) = (304.0f32, 196.0f32, 24.0f32);
+    let (gap, ch) = (20.0f32, 196.0f32);
+    let cw = (W as f32 - 64.0 - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
     for (i, (key, name)) in WIDGETS.iter().enumerate() {
-        let (r, c) = (i / 3, i % 3);
+        let (r, c) = (i / WCOLS, i % WCOLS);
         let x = 32.0 + c as f32 * (cw + gap);
         let y = 176.0 + r as f32 * (ch + 22.0);
         if sel == i {
@@ -982,72 +1130,203 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     // settings strip
     let (sx, sy, sw, sh) = (32.0f32, 618.0f32, W as f32 - 64.0, 78.0f32);
     g.glass(sx, sy, sw, sh, 39.0);
-    let tw = sw / 3.0;
+    let tw = sw / WSETTINGS.len() as f32;
     for (k, key) in WSETTINGS.iter().enumerate() {
         let tx = sx + k as f32 * tw;
-        let (label, on) = match *key {
-            "clock12" => ("12-hour clock", app.cfg.clock12),
-            "accent" => ("Theme accent", app.cfg.follow_theme),
-            _ => ("Wallpaper", app.cfg.wallpaper),
+        let (label, on, value) = match *key {
+            "clock12" => ("12-hour", app.cfg.clock12, None),
+            "accent" => ("Accent", app.cfg.follow_theme, None),
+            "widget" => ("Widget", false, Some(saranpod_ui::nowplaying::WIDGET_STYLES[app.widget_style])),
+            "player" => ("Player", false, Some(saranpod_ui::nowplaying::STYLES[app.np_style])),
+            _ => ("Wallpaper", app.cfg.wallpaper, None),
         };
-        if sel == 6 + k {
+        if sel == NW + k {
             g.pill(tx + 8.0, sy + 8.0, tw - 16.0, sh - 16.0, (sh - 16.0) / 2.0, 0x33ffffff);
         }
-        g.text(F::Semi, 23.0, label, tx + 30.0, sy + sh / 2.0 + 8.0, 0xffffffff, Align::Left);
-        switch(g, tx + tw - 84.0, sy + sh / 2.0, on);
+        g.text(F::Semi, 19.0, label, tx + 18.0, sy + sh / 2.0 + 7.0, 0xffffffff, Align::Left);
+        match value {
+            Some(v) => {
+                g.text(F::Semi, 19.0, v, tx + tw - 24.0, sy + sh / 2.0 + 7.0, 0xff0a84ff, Align::Right);
+            }
+            None => switch(g, tx + tw - 66.0, sy + sh / 2.0, on),
+        }
     }
-    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", if sel < 6 { "Add / Remove" } else { "Switch" })]);
+    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", if sel < NW { "Add / Remove" } else { "Switch" })]);
 }
 
-/// Control Centre: volume, brightness, Wi-Fi + battery, restart and power off.
+// ---------------------------------------------------------------- Control Centre (iOS 27)
+
+const CC_U: f32 = 120.0;
+const CC_GAP: f32 = 24.0;
+
+/// Control Centre tiles: (id, x, y, w, h) on a 6-column grid of 120 px units.
+fn cc_items() -> Vec<(&'static str, f32, f32, f32, f32)> {
+    let x0 = (W as f32 - (6.0 * CC_U + 5.0 * CC_GAP)) / 2.0;
+    let y0 = 150.0;
+    let col = |c: f32| x0 + c * (CC_U + CC_GAP);
+    let big = 2.0 * CC_U + CC_GAP;
+    let y1 = y0 + big + CC_GAP;
+    vec![
+        ("conn", col(0.0), y0, big, big),
+        ("media", col(2.0), y0, big, big),
+        ("bright", col(4.0), y0, CC_U, big),
+        ("vol", col(5.0), y0, CC_U, big),
+        ("audio", col(0.0), y1, big, CC_U),
+        ("restart", col(2.0), y1, CC_U, CC_U),
+        ("power", col(3.0), y1, CC_U, CC_U),
+        ("sleep", col(4.0), y1, CC_U, CC_U),
+        ("settings", col(5.0), y1, CC_U, CC_U),
+    ]
+}
+
+/// Move focus to the nearest tile in a direction.
+fn cc_move(sel: usize, dx: i32, dy: i32) -> Option<usize> {
+    let it = cc_items();
+    let (_, x, y, w, h) = it[sel];
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    it.iter()
+        .enumerate()
+        .filter(|(i, _)| *i != sel)
+        .filter_map(|(i, &(_, x2, y2, w2, h2))| {
+            let (ex, ey) = (x2 + w2 / 2.0 - cx, y2 + h2 / 2.0 - cy);
+            let (main, side) = if dx != 0 { (ex * dx as f32, ey.abs()) } else { (ey * dy as f32, ex.abs()) };
+            (main > 20.0).then_some((i, main + side * 2.0))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     // frosted: blur whatever is behind, like iOS
     let behind = gfx::backdrop(&g.px);
     g.blit(&behind);
-    g.rect(0.0, 0.0, W as f32, H as f32, 0x4d000000);
-    let (x, y, w, h) = (W as f32 / 2.0 - 340.0, 72.0, 680.0, 620.0);
-    g.glass(x, y, w, h, 44.0);
-    g.text(F::Bold, 36.0, "Control Centre", x + 40.0, y + 60.0, 0xffffffff, Align::Left);
-    let _ = app.theme.accent;
-    let sliders = [("Volume", "speaker", app.sys.volume() as f32 / 20.0), ("Brightness", "sun", app.sys.brightness() as f32 / 10.0)];
-    for (i, (label, glyph, v)) in sliders.iter().enumerate() {
-        let sy = y + 96.0 + i as f32 * 120.0;
-        let on = sel == i;
-        g.pill(x + 30.0, sy, w - 60.0, 100.0, 50.0, if on { 0x40ffffff } else { 0x1fffffff });
-        g.pill(x + 30.0, sy, ((w - 60.0) * v).max(100.0), 100.0, 50.0, if on { 0xf2ffffff } else { 0xccffffff });
-        g.glyph(glyph, x + 80.0, sy + 50.0, 34.0, 0xff1c1c20);
-        g.text(F::Semi, 27.0, label, x + 120.0, sy + 60.0, 0xff1c1c20, Align::Left);
+    g.rect(0.0, 0.0, W as f32, H as f32, 0x33000000);
+    let blue = 0xff0a84ff;
+    let items = cc_items();
+    let x0 = items[0].1;
+    let x1 = items[3].1 + items[3].3;
+
+    // header: Wi-Fi name on the left; audio + battery on the right (iOS 27)
+    let wifi = app.sys.wifi();
+    let st = app.stats.clone();
+    g.wifi(x0 + 16.0, 100.0, wifi, 0xffffffff);
+    let ssid = if wifi && !st.ssid.is_empty() { st.ssid.clone() } else { "Not connected".into() };
+    g.text(F::Semi, 26.0, &ssid, x0 + 46.0, 110.0, 0xffffffff, Align::Left);
+    let (pct, chg) = app.sys.battery();
+    g.battery(x1 - 56.0, 100.0, pct, chg, 0xffffffff);
+    let (rk, rn) = app.sys.audio_out();
+    if rk == "headphones" || rk == "bluetooth" {
+        g.glyph("headphones", x1 - 92.0, 100.0, 26.0, 0xffffffff);
+    }
+
+    for (i, &(id, x, y, w, h)) in items.iter().enumerate() {
+        let on = i == sel;
+        let round = matches!(id, "restart" | "power" | "sleep" | "settings");
+        let r = if round { w / 2.0 } else if id == "audio" || id == "bright" || id == "vol" { w.min(h) / 2.0 } else { 44.0 };
         if on {
-            g.text(F::Bold, 27.0, &format!("{}%", (v * 100.0).round()), x + w - 64.0, sy + 60.0, if *v > 0.8 { 0xff1c1c20 } else { 0xffffffff }, Align::Right);
+            g.focus(x, y, w, h, r);
+        }
+        match id {
+            "bright" | "vol" => {
+                // tall iOS slider, fills from the bottom
+                let v = if id == "vol" { app.sys.volume() as f32 / 20.0 } else { app.sys.brightness() as f32 / 10.0 };
+                g.pill(x, y, w, h, r, 0x40ffffff);
+                if let Some(p) = gfx::rrect(x, y, w, h, r) {
+                    let mut mask = tiny_skia::Mask::new(W, H).unwrap();
+                    mask.fill_path(&p, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+                    let fh = h * v.clamp(0.0, 1.0);
+                    if let Some(rc) = tiny_skia::Rect::from_xywh(x, y + h - fh, w, fh.max(1.0)) {
+                        g.px.fill_rect(rc, &gfx::paint(0xf2ffffff), tiny_skia::Transform::identity(), Some(&mask));
+                    }
+                }
+                let ic = if id == "vol" { ("speaker", blue) } else { ("sun", 0xffffb800) };
+                g.glyph(ic.0, x + w / 2.0, y + h - 52.0, 40.0, if v > 0.2 { ic.1 } else { 0xffffffff });
+                if on {
+                    g.text(F::Bold, 22.0, &format!("{}%", (v * 100.0).round()), x + w / 2.0, y + 40.0, if v > 0.85 { 0xff1c1c1e } else { 0xffffffff }, Align::Center);
+                }
+            }
+            "conn" => {
+                g.glass(x, y, w, h, r);
+                let c1 = (x + w * 0.29, y + h * 0.33);
+                let c2 = (x + w * 0.71, y + h * 0.33);
+                g.circle(c1.0, c1.1, 50.0, if wifi { blue } else { 0x40ffffff });
+                g.glyph("wifi", c1.0, c1.1 - 4.0, 46.0, 0xffffffff);
+                g.circle(c2.0, c2.1, 50.0, if st.bt_on { blue } else { 0x40ffffff });
+                g.glyph("bluetooth", c2.0, c2.1, 44.0, 0xffffffff);
+                let sw = g.fit(F::Semi, 21.0, if wifi { &ssid } else { "Wi-Fi Off" }, w * 0.44);
+                g.text(F::Semi, 21.0, "Wi-Fi", c1.0, y + h * 0.7, 0xffffffff, Align::Center);
+                g.text(F::Med, 17.0, &sw, c1.0, y + h * 0.7 + 26.0, 0xb3ffffff, Align::Center);
+                g.text(F::Semi, 21.0, "Bluetooth", c2.0, y + h * 0.7, 0xffffffff, Align::Center);
+                g.text(F::Med, 17.0, if st.bt_on { "On" } else { "Off" }, c2.0, y + h * 0.7 + 26.0, 0xb3ffffff, Align::Center);
+            }
+            "media" => {
+                g.glass(x, y, w, h, r);
+                let ms = app.music.clone();
+                let (ax, ay, asz) = (x + 24.0, y + 24.0, 96.0);
+                match app.art.clone().filter(|_| ms.song.is_some()) {
+                    Some(img) => g.image(&img, ax, ay, asz, asz, 16.0, 1.0),
+                    None => g.pill(ax, ay, asz, asz, 16.0, 0x33ffffff),
+                }
+                g.circle(x + w - 52.0, y + 52.0, 28.0, 0x33ffffff);
+                g.glyph(rk, x + w - 52.0, y + 52.0, 28.0, if rk == "speaker" { 0xffffffff } else { blue });
+                let (t, a) = match &ms.song {
+                    Some(sg) => (sg.title.clone(), sg.artist.clone()),
+                    None => ("Not Playing".into(), String::new()),
+                };
+                let t = g.fit(F::Semi, 22.0, &t, w - 48.0);
+                g.text(F::Semi, 22.0, &t, x + 24.0, y + 158.0, 0xffffffff, Align::Left);
+                let a = g.fit(F::Med, 18.0, &a, w - 48.0);
+                g.text(F::Med, 18.0, &a, x + 24.0, y + 184.0, 0xb3ffffff, Align::Left);
+                let cy = y + h - 38.0;
+                let c = x + w / 2.0;
+                g.skip(c - 70.0, cy, 26.0, 0xb3ffffff, false);
+                if ms.playing {
+                    g.pause(c, cy, 30.0, 0xffffffff);
+                } else {
+                    g.play(c + 3.0, cy, 32.0, 0xffffffff);
+                }
+                g.skip(c + 70.0, cy, 26.0, 0xb3ffffff, true);
+            }
+            "audio" => {
+                g.glass(x, y, w, h, r);
+                g.circle(x + h / 2.0, y + h / 2.0, 42.0, 0xf2ffffff);
+                g.glyph(rk, x + h / 2.0, y + h / 2.0, 40.0, if rk == "speaker" { 0xff1c1c1e } else { 0xffff375f });
+                let n = g.fit(F::Semi, 22.0, &rn, w - h - 20.0);
+                g.text(F::Semi, 22.0, &n, x + h + 6.0, y + h / 2.0 - 2.0, 0xffffffff, Align::Left);
+                g.text(F::Med, 17.0, "Audio output", x + h + 6.0, y + h / 2.0 + 24.0, 0xb3ffffff, Align::Left);
+            }
+            _ => {
+                let confirm = app.cc_confirm.map(|(i, t)| i == sel && t.elapsed().as_secs() < 3).unwrap_or(false) && on;
+                g.circle(x + w / 2.0, y + h / 2.0, w / 2.0, if confirm { 0xffff453a } else { 0x40ffffff });
+                let gl = match id {
+                    "restart" => "restart",
+                    "power" => "power",
+                    "sleep" => "moon",
+                    _ => "gear",
+                };
+                g.glyph(gl, x + w / 2.0, y + h / 2.0, 46.0, 0xffffffff);
+                let label = match id {
+                    "restart" => "Restart",
+                    "power" => "Power Off",
+                    "sleep" => "Screen Off",
+                    _ => "Settings",
+                };
+                g.text(F::Med, 17.0, label, x + w / 2.0, y + h + 26.0, 0xccffffff, Align::Center);
+            }
         }
     }
-    let ty = y + 340.0;
-    let tw = (w - 80.0) / 2.0;
-    let wifi = app.sys.wifi();
-    let (pct, chg) = app.sys.battery();
-    let (rk, rn) = app.sys.audio_out();
-    let _ = (pct, chg);
-    let tiles = [(if wifi { "Wi-Fi on".to_string() } else { "Wi-Fi off".to_string() }, "wifi", wifi, String::from("Change in NextUI menu")), (rn, rk, rk != "speaker", String::from("Audio output"))];
-    for (i, (label, glyph, onv, sub)) in tiles.iter().enumerate() {
-        let tx = x + 30.0 + i as f32 * (tw + 20.0);
-        g.pill(tx, ty, tw, 100.0, 50.0, 0x1fffffff);
-        let on_col = 0xff0a84ff;
-        g.circle(tx + 54.0, ty + 50.0, 32.0, if *onv { on_col } else { 0x33ffffff });
-        g.glyph(glyph, tx + 54.0, ty + 50.0, 30.0, 0xffffffff);
-        let label = g.fit(F::Semi, 25.0, label, tw - 120.0);
-        g.text(F::Semi, 25.0, &label, tx + 100.0, ty + 45.0, 0xffffffff, Align::Left);
-        g.text(F::Med, 19.0, sub, tx + 100.0, ty + 72.0, 0x99ffffff, Align::Left);
+    let id = items[sel].0;
+    let left: &[(&str, &str)] = if matches!(id, "bright" | "vol") { &[("▲▼", "Adjust"), ("◀▶", "Move")] } else { &[("D-PAD", "Move")] };
+    let a = match id {
+        "bright" | "vol" => None,
+        "restart" | "power" => Some("Press twice"),
+        "media" => Some("Play / Pause"),
+        _ => Some("Open"),
+    };
+    match a {
+        Some(a) => wd::hints(g, left, &[("B", "Close"), ("A", a)]),
+        None => wd::hints(g, left, &[("B", "Close")]),
     }
-    let by = y + 460.0;
-    for (k, (label, glyph)) in [("Restart", "restart"), ("Power Off", "power")].iter().enumerate() {
-        let bx = x + 30.0 + k as f32 * (tw + 20.0);
-        let on = sel == 2 + k;
-        g.pill(bx, by, tw, 100.0, 50.0, if on { 0xf2ffffff } else { 0x1fffffff });
-        let c = if on { 0xff1c1c20 } else { 0xffffffff };
-        g.glyph(glyph, bx + 56.0, by + 50.0, 34.0, if on { 0xff1c1c20 } else { 0xffffffff });
-        g.text(F::Semi, 27.0, label, bx + 100.0, by + 60.0, c, Align::Left);
-    }
-    wd::hints(g, &[("◀ ▶", "Adjust")], &[("B", "Close"), ("A", "Select")]);
 }
 
 // ---------------------------------------------------------------- main
@@ -1091,6 +1370,11 @@ fn main() {
         art: None,
         art_bg: None,
         cc: None,
+        cc_confirm: None,
+        sleep_req: false,
+        now: false,
+        np_style: saranpod_ui::nowplaying::load().0,
+        widget_style: saranpod_ui::nowplaying::load().1,
         toast: None,
         quit: false,
     };
@@ -1143,10 +1427,70 @@ fn main() {
                 Event::JoyButtonDown { button_idx, .. } if screen_on => {
                     // Control Centre overlay
                     if let Some(sel) = app.cc {
+                        let id = cc_items()[sel].0;
                         match button_idx {
                             B_B | B_SELECT | B_MENU => app.cc = None,
-                            B_A if sel == 2 => app.act(Act::Restart),
-                            B_A if sel == 3 => app.act(Act::PowerOff),
+                            B_L1 => {
+                                ipc::send("prev");
+                            }
+                            B_R1 => {
+                                ipc::send("next");
+                            }
+                            B_START => {
+                                ipc::send("toggle");
+                            }
+                            B_A => match id {
+                                "media" => {
+                                    if app.music.song.is_some() {
+                                        ipc::send("toggle");
+                                    } else {
+                                        app.cc = None;
+                                        app.act(Act::Music);
+                                    }
+                                }
+                                "conn" | "settings" => app.launch_pak("Settings"),
+                                "sleep" => app.sleep_req = true,
+                                "restart" | "power" => {
+                                    let armed = app.cc_confirm.map(|(i, t)| i == sel && t.elapsed().as_secs() < 3).unwrap_or(false);
+                                    if armed {
+                                        app.act(if id == "restart" { Act::Restart } else { Act::PowerOff });
+                                    } else {
+                                        app.cc_confirm = Some((sel, Instant::now()));
+                                        app.toast(if id == "restart" { "Press A again to restart" } else { "Press A again to power off" });
+                                    }
+                                }
+                                _ => {}
+                            },
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    // Now Playing
+                    if app.now {
+                        match button_idx {
+                            B_B | B_MENU => app.now = false,
+                            B_A | B_START => {
+                                ipc::send("toggle");
+                            }
+                            B_L1 => {
+                                ipc::send("prev");
+                            }
+                            B_R1 => {
+                                ipc::send("next");
+                            }
+                            B_Y => {
+                                ipc::send("star");
+                            }
+                            B_X => {
+                                ipc::send("shuffle_rest");
+                                app.toast("Up Next shuffled");
+                            }
+                            B_SELECT => {
+                                app.np_style = (app.np_style + 1) % saranpod_ui::nowplaying::STYLES.len();
+                                saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
+                                let n = saranpod_ui::nowplaying::STYLES[app.np_style];
+                                app.toast(&format!("Style: {n}"));
+                            }
                             _ => {}
                         }
                         continue;
@@ -1154,7 +1498,7 @@ fn main() {
                     // Widgets page
                     if let Some(sel) = app.widgets {
                         match button_idx {
-                            B_A if sel < 6 => {
+                            B_A if sel < NW => {
                                 let key = WIDGETS[sel].0.to_string();
                                 if let Some(p) = app.cfg.home.iter().position(|h| *h == key) {
                                     app.cfg.home.remove(p);
@@ -1167,7 +1511,7 @@ fn main() {
                                 app.cfg.save();
                             }
                             B_A => {
-                                match WSETTINGS[sel - 6] {
+                                match WSETTINGS[sel - NW] {
                                     "clock12" => {
                                         app.cfg.clock12 = !app.cfg.clock12;
                                         saranpod_ui::set_12h(app.cfg.clock12);
@@ -1175,6 +1519,14 @@ fn main() {
                                     "accent" => {
                                         app.cfg.follow_theme = !app.cfg.follow_theme;
                                         app.theme = Theme::load(app.cfg.follow_theme);
+                                    }
+                                    "widget" => {
+                                        app.widget_style = (app.widget_style + 1) % saranpod_ui::nowplaying::WIDGET_STYLES.len();
+                                        saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
+                                    }
+                                    "player" => {
+                                        app.np_style = (app.np_style + 1) % saranpod_ui::nowplaying::STYLES.len();
+                                        saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
                                     }
                                     _ => app.cfg.wallpaper = !app.cfg.wallpaper,
                                 }
@@ -1264,7 +1616,8 @@ fn main() {
                         }
                         B_Y | B_X => {
                             if home && app.zone == Zone::Music && app.music.song.is_some() {
-                                app.act(Act::NowPlaying);
+                                app.np_style = saranpod_ui::nowplaying::load().0;
+                                app.now = true;
                             }
                         }
                         B_MENU => {
@@ -1289,53 +1642,53 @@ fn main() {
                     };
                     held = None;
                     if let Some(sel) = app.cc {
-                        if dy > 0 && sel >= 2 {
+                        let id = cc_items()[sel].0;
+                        if dy != 0 && id == "vol" {
+                            app.sys.set_volume(app.sys.volume() - dy * 2);
+                        } else if dy != 0 && id == "bright" {
+                            app.sys.set_brightness(app.sys.brightness() - dy);
+                        } else if let Some(n) = cc_move(sel, dx, dy) {
+                            app.cc = Some(n);
+                        } else if dy > 0 {
                             app.cc = None; // pushed back up, like iOS
-                            continue;
                         }
-                        let nsel = match (sel, dy, dx) {
-                            (0, 1, _) => 1,
-                            (1, -1, _) => 0,
-                            (1, 1, _) => 2,
-                            (2 | 3, -1, _) => 1,
-                            (2, _, 1) => 3,
-                            (3, _, -1) => 2,
-                            (s, _, _) => s,
-                        };
-                        if dx != 0 && sel == 0 {
-                            app.sys.set_volume(app.sys.volume() + dx * 2);
-                        } else if dx != 0 && sel == 1 {
-                            app.sys.set_brightness(app.sys.brightness() + dx);
+                        continue;
+                    }
+                    if app.now {
+                        if dx != 0 {
+                            ipc::request(&serde_json::json!({"cmd": "seek_by", "d": dx as f32 * 10.0}));
                         }
-                        app.cc = Some(nsel);
+                        if dy != 0 {
+                            app.sys.set_volume(app.sys.volume() - dy);
+                        }
                         continue;
                     }
                     if let Some(sel) = app.widgets {
-                        let ns = match sel {
-                            0..=5 => {
-                                let (r, c) = (sel / 3, sel % 3);
-                                if dx > 0 && c == 2 {
-                                    app.widgets = None; // → Home
-                                    continue;
-                                }
-                                if dy > 0 && r == 1 {
-                                    6 + c
-                                } else {
-                                    let r = (r as i32 + dy).clamp(0, 1) as usize;
-                                    let c = (c as i32 + dx).clamp(0, 2) as usize;
-                                    r * 3 + c
-                                }
+                        let ns = if sel < NW {
+                            let (r, c) = (sel / WCOLS, sel % WCOLS);
+                            if dx > 0 && (c == WCOLS - 1 || sel == NW - 1) {
+                                app.widgets = None; // → Home
+                                continue;
                             }
-                            _ => {
-                                let c = sel - 6;
-                                if dy < 0 {
-                                    3 + c
-                                } else if dx > 0 && c == 2 {
-                                    app.widgets = None;
-                                    continue;
-                                } else {
-                                    6 + (c as i32 + dx).clamp(0, 2) as usize
-                                }
+                            if dy > 0 && r == (NW - 1) / WCOLS {
+                                NW + (c * WSETTINGS.len() / WCOLS) // down into the settings strip
+                            } else if dy > 0 {
+                                ((r + 1) * WCOLS + c).min(NW - 1)
+                            } else if dy < 0 && r > 0 {
+                                (r - 1) * WCOLS + c
+                            } else {
+                                (sel as i32 + dx).clamp(0, NW as i32 - 1) as usize
+                            }
+                        } else {
+                            let k = sel - NW;
+                            if dy < 0 {
+                                let c = (k * WCOLS / WSETTINGS.len()).min(WCOLS - 1);
+                                (((NW - 1) / WCOLS) * WCOLS + c).min(NW - 1)
+                            } else if dx > 0 && k == WSETTINGS.len() - 1 {
+                                app.widgets = None;
+                                continue;
+                            } else {
+                                NW + (k as i32 + dx).clamp(0, WSETTINGS.len() as i32 - 1) as usize
                             }
                         };
                         app.widgets = Some(ns);
@@ -1452,6 +1805,12 @@ fn main() {
         if app.quit {
             break;
         }
+        if app.sleep_req {
+            app.sleep_req = false;
+            app.cc = None;
+            screen_on = false;
+            app.sys.backlight(false);
+        }
 
         // music service (if it's running)
         if last_poll.elapsed() > Duration::from_millis(400) {
@@ -1482,7 +1841,8 @@ fn main() {
         if !toast_live {
             app.toast = None;
         }
-        let period = if app.music.playing { 500 } else { 10_000 };
+        let clock_visible = app.cc.is_none() && app.lib.is_none() && app.stack.is_empty() && (app.widgets.is_some() || app.cfg.home.iter().any(|w| w == "clock" || w == "world"));
+        let period = if app.music.playing { 500 } else if clock_visible { 1000 } else { 10_000 };
         if Gfx::shot_pending() {
             dirty = true;
         }
@@ -1491,7 +1851,15 @@ fn main() {
         }
         dirty = false;
         last_draw = Instant::now();
-        if let Some(sel) = app.widgets {
+        if app.now {
+            let st = app.music.clone();
+            let badge = st.song.as_ref().map(|s| s.suffix.to_uppercase()).unwrap_or_default();
+            let np = saranpod_ui::nowplaying::Np { st: &st, art: app.art.as_ref(), bg: app.art_bg.as_ref(), accent: app.theme.accent, badge };
+            saranpod_ui::nowplaying::draw(&mut g, &app.sys, app.np_style, &np);
+            if st.song.is_none() {
+                app.now = false;
+            }
+        } else if let Some(sel) = app.widgets {
             draw_widgets_page(&mut g, &mut app, sel);
         } else if app.lib.is_some() && app.stack.is_empty() {
             draw_library(&mut g, &mut app);

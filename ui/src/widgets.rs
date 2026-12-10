@@ -98,7 +98,12 @@ impl ListState {
 
 pub fn status(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32) {
     // iOS status bar: semibold time on the left; Wi-Fi + battery (with % inside) on the right
-    g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left);
+    let w = g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left);
+    // like iOS: headphones / Bluetooth icon next to the time
+    let (kind, _) = sys.audio_out();
+    if kind == "headphones" || kind == "bluetooth" {
+        g.glyph("headphones", x0 + w + 20.0, 44.0, 26.0, FG);
+    }
     let (pct, chg) = sys.battery();
     let bx = x1 - 56.0;
     g.battery(bx, 44.0, pct, chg, FG);
@@ -113,7 +118,7 @@ pub fn header(g: &mut Gfx, title: &str, crumb: &str, back: bool, accent: u32, co
         hx += 106.0;
     }
     let t = g.fit(F::Bold, 46.0, title, W as f32 - 48.0 - hx);
-    g.text(F::Bold, 46.0, &t, hx, 124.0, FG, Align::Left);
+    g.glass_text(F::Bold, 50.0, &t, hx, 126.0, 0xffffffff, Align::Left);
     let c = g.fit(F::Semi, 24.0, crumb, 600.0);
     let w = g.text(if back { F::Semi } else { F::Med }, 24.0, &c, hx, 157.0, if back { accent } else { DIM }, Align::Left);
     if let Some(n) = count {

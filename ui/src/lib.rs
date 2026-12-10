@@ -1,6 +1,7 @@
 //! SaranPod design kit shared by SaranPod Music and the SaranPod theme (shell).
 pub mod gfx;
 pub mod ipc;
+pub mod nowplaying;
 pub mod sys;
 pub mod theme;
 pub mod widgets;

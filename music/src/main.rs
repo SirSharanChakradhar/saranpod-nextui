@@ -9,7 +9,7 @@ use api::{Entry, Kind, Server, Song};
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::ipc::{self, State};
 use saranpod_ui::widgets::{self as wd, Icon, ListState, ROWS};
-use saranpod_ui::{log, mmss};
+use saranpod_ui::log;
 use sdl2::event::Event;
 use sdl2::keyboard::Scancode;
 use sdl2::pixels::PixelFormatEnum;
@@ -90,6 +90,7 @@ struct App {
     toast: Option<(String, Instant)>,
     state: State,
     quit: bool,
+    np_style: usize,
 }
 
 fn music_home() -> Page {
@@ -153,6 +154,7 @@ impl App {
         if ipc::request(&json!({"cmd": "play", "songs": songs, "index": index})).is_none() {
             self.toast("Music service didn't start");
         }
+        self.np_style = saranpod_ui::nowplaying::load().0;
         self.now = true;
     }
 
@@ -288,91 +290,18 @@ fn draw_mini(g: &mut Gfx, app: &mut App) {
     g.skip(x + bw - 40.0, cy, 26.0, 0xffffffff, true);
 }
 
-/// iOS 27 Now Playing: big art on the left, details on the right.
+/// Now Playing, in the style chosen in SaranPod (Select cycles it).
 fn draw_now(g: &mut Gfx, app: &mut App) {
-    let accent = app.theme.accent;
-    wd::backdrop(g, app.backdrop.as_ref(), accent, 0);
-    wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
     let st = app.state.clone();
-    let Some(sg) = st.song.clone() else {
-        g.text(F::Semi, 30.0, "Nothing playing", W as f32 / 2.0, H as f32 / 2.0, 0x99ffffff, Align::Center);
-        return;
+    let badge = match &st.song {
+        _ if st.error.is_some() => g.fit(F::Semi, 16.0, st.error.as_deref().unwrap_or_default(), 300.0),
+        _ if st.buffering => "Buffering…".into(),
+        Some(sg) if !app.srv.quality.starts_with("mp3") && matches!(sg.suffix.as_str(), "flac" | "alac" | "wav") => "Lossless".into(),
+        Some(sg) => sg.suffix.to_uppercase(),
+        None => String::new(),
     };
-    let (m, art) = (48.0f32, 456.0f32);
-    let size = art * if st.playing { 1.0 } else { 0.9 };
-    let (acx, acy) = (m + art / 2.0, 392.0);
-    let (ax, ay) = (acx - size / 2.0, acy - size / 2.0);
-    g.shadow(ax, ay, size, size, 30.0, 3.0);
-    match app.art.clone() {
-        Some(img) => g.image(&img, ax, ay, size, size, 30.0, 1.0),
-        None => {
-            g.pill(ax, ay, size, size, 30.0, 0xff2c2c30);
-            g.note(acx, acy, 130.0, 0x66ffffff);
-        }
-    }
-    let x = m + art + 56.0;
-    let w = W as f32 - m - x;
-    let t = g.fit(F::Bold, 36.0, &sg.title, w - 40.0);
-    g.text(F::Bold, 36.0, &t, x, 236.0, 0xffffffff, Align::Left);
-    if sg.starred {
-        g.heart(W as f32 - m - 14.0, 224.0, 26.0, accent);
-    }
-    let a = g.fit(F::Semi, 27.0, &sg.artist, w);
-    g.text(F::Semi, 27.0, &a, x, 276.0, 0xb3ffffff, Align::Left);
-    if !sg.album.is_empty() && sg.album != sg.artist && sg.album != sg.title {
-        let al = g.fit(F::Med, 22.0, &sg.album, w);
-        g.text(F::Med, 22.0, &al, x, 310.0, 0x80ffffff, Align::Left);
-    }
-    let dur = st.duration.max(1.0);
-    let pos = st.position.min(dur);
-    let py = 392.0;
-    g.pill(x, py - 4.0, w, 8.0, 4.0, 0x33ffffff);
-    g.pill(x, py - 4.0, w * st.loaded.clamp(0.0, 1.0), 8.0, 4.0, 0x26ffffff);
-    g.pill(x, py - 4.0, (w * pos / dur).max(8.0), 8.0, 4.0, 0xe6ffffff);
-    g.text(F::Med, 19.0, &mmss(pos), x, py + 34.0, 0x99ffffff, Align::Left);
-    g.text(F::Med, 19.0, &format!("-{}", mmss(dur - pos)), x + w, py + 34.0, 0x99ffffff, Align::Right);
-    let label = if let Some(e) = &st.error {
-        g.fit(F::Semi, 16.0, e, w * 0.6)
-    } else if st.buffering {
-        "Buffering…".into()
-    } else if !app.srv.quality.starts_with("mp3") && matches!(sg.suffix.as_str(), "flac" | "alac" | "wav") {
-        "Lossless".into()
-    } else {
-        sg.suffix.to_uppercase()
-    };
-    let lc = if st.error.is_some() { accent } else { 0x99ffffff };
-    let lw = g.fonts.width(F::Semi, 16.0, &label) + 20.0;
-    g.pill(x + w / 2.0 - lw / 2.0, py + 16.0, lw, 26.0, 13.0, 0x1fffffff);
-    g.text(F::Semi, 16.0, &label, x + w / 2.0, py + 35.0, lc, Align::Center);
-
-    let (ty, c) = (500.0, x + w / 2.0);
-    g.skip(c - 120.0, ty, 46.0, 0xffffffff, false);
-    if st.playing {
-        g.pause(c, ty, 56.0, 0xffffffff);
-    } else {
-        g.play(c + 4.0, ty, 58.0, 0xffffffff);
-    }
-    g.skip(c + 120.0, ty, 46.0, 0xffffffff, true);
-
-    let vy = 590.0;
-    let (vl, vr) = (x + 40.0, x + w - 40.0);
-    g.glyph("speaker", x + 12.0, vy, 26.0, 0x99ffffff);
-    g.glyph("speaker", x + w - 12.0, vy, 30.0, 0xccffffff);
-    let vol = app.sys.volume() as f32 / 20.0;
-    g.pill(vl, vy - 3.5, vr - vl, 7.0, 3.5, 0x40ffffff);
-    g.pill(vl, vy - 3.5, (vr - vl) * vol, 7.0, 3.5, 0xe6ffffff);
-
-    // where it's playing: Brick speaker, headphones or a Bluetooth device
-    let (rk, rn) = app.sys.audio_out();
-    let rc = if rk == "speaker" { 0x99ffffff } else { 0xff0a84ff };
-    g.glyph(rk, x + 12.0, vy + 40.0, 20.0, rc);
-    g.text(F::Semi, 19.0, &rn, x + 32.0, vy + 47.0, rc, Align::Left);
-
-    if let Some(nx) = &st.next {
-        let s = g.fit(F::Med, 19.0, &format!("Up next: {} — {}", nx.title, nx.artist), w);
-        g.text(F::Med, 19.0, &s, x, 672.0, 0x80ffffff, Align::Left);
-    }
-    g.text(F::Med, 17.0, &format!("{} of {}", st.index + 1, st.count), acx, 698.0, 0x80ffffff, Align::Center);
+    let np = saranpod_ui::nowplaying::Np { st: &st, art: app.art.as_ref(), bg: app.backdrop.as_ref(), accent: app.theme.accent, badge };
+    saranpod_ui::nowplaying::draw(g, &app.sys, app.np_style, &np);
 }
 
 // ---------------------------------------------------------------- main
@@ -441,6 +370,7 @@ fn main() {
         toast: None,
         state: State::default(),
         quit: false,
+        np_style: saranpod_ui::nowplaying::load().0,
     };
 
     let mut events = sdl.event_pump().unwrap();
@@ -482,7 +412,19 @@ fn main() {
                     B_START => {
                         ipc::send("toggle");
                     }
-                    B_SELECT => app.now = !app.now && app.state.song.is_some(),
+                    B_SELECT => {
+                        if app.now {
+                            // next Now Playing style (shared with the SaranPod theme)
+                            let (np, w) = saranpod_ui::nowplaying::load();
+                            app.np_style = (np + 1) % saranpod_ui::nowplaying::STYLES.len();
+                            saranpod_ui::nowplaying::save(app.np_style, w);
+                            let name = saranpod_ui::nowplaying::STYLES[app.np_style];
+                            app.toast(&format!("Style: {name}"));
+                        } else if app.state.song.is_some() {
+                            app.np_style = saranpod_ui::nowplaying::load().0;
+                            app.now = true;
+                        }
+                    }
                     B_L1 => {
                         ipc::send("prev");
                     }
