@@ -59,10 +59,19 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 7] =
-    [("clock", "Clock"), ("world", "World Clock"), ("calendar", "Calendar"), ("battery", "Battery"), ("storage", "Storage"), ("wifi", "Wi-Fi"), ("system", "System")];
+const WIDGETS: [(&str, &str); 9] = [
+    ("clock", "Clock"),
+    ("world", "World Clock"),
+    ("calendar", "Calendar"),
+    ("analog", "Analog Clock"),
+    ("glass", "Glass Time"),
+    ("battery", "Battery"),
+    ("wifi", "Wi-Fi"),
+    ("storage", "Storage"),
+    ("system", "System"),
+];
 const NW: usize = WIDGETS.len();
-const WCOLS: usize = 4;
+const WCOLS: usize = 3;
 /// Settings shown on the Widgets page, under the widgets.
 const WSETTINGS: [&str; 5] = ["clock12", "accent", "wallpaper", "widget", "player"];
 
@@ -422,7 +431,8 @@ struct App {
     cfg: Cfg,
     stack: Vec<Screen>,
     lib: Option<Lib>,
-    widgets: Option<usize>, // Widgets page open: selected widget (0..6) or setting (6..9)
+    widgets: Option<usize>, // Widgets page open: selected widget (0..NW) or setting (NW..)
+    wscroll: usize,         // first widget row shown on the Widgets page
     stats: Stats,
     zone: Zone,
     above: Zone, // zone to go back to from the dock
@@ -998,8 +1008,8 @@ fn local_city() -> String {
 
 /// iOS 27 clock widget: white face, ring of second ticks, huge black digits.
 fn clock_face(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32, city: &str, off: Option<i64>, clock12: bool) {
-    g.shadow(x, y, w, h, 36.0, 1.5);
-    g.pill(x, y, w, h, 36.0, 0xfff7f7f5);
+    g.shadow(x, y, w, h, wradius(w, h), 1.5);
+    g.pill(x, y, w, h, wradius(w, h), 0xfff7f7f5);
     let (hh, mm, ss, local_off) = time_at(off);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (a, b) = (w / 2.0 - 12.0, h / 2.0 - 12.0);
@@ -1030,15 +1040,103 @@ fn clock_face(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32, city: &str, off: Opti
     }
 }
 
+/// Corner radius for a widget of this size (squircle-ish, like iOS / macOS widgets).
+fn wradius(w: f32, h: f32) -> f32 {
+    (w.min(h) * 0.17).clamp(28.0, 46.0)
+}
+
+/// Analog clock on a white squircle (like the macOS / iOS clock widget).
+fn analog_face(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let rr = wradius(w, h);
+    g.shadow(x, y, w, h, rr, 1.5);
+    g.pill(x, y, w, h, rr, 0xfff7f7f5);
+    let (hh, mm, ss, _) = time_at(None);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let r = h.min(w) / 2.0 - 18.0;
+    for k in 1..=12 {
+        let th = -FRAC_PI_2 + TAU * k as f32 / 12.0;
+        let fs = r * 0.2;
+        g.text(F::Semi, fs, &k.to_string(), cx + th.cos() * r * 0.82, cy + th.sin() * r * 0.82 + fs * 0.36, 0xff1c1c1e, Align::Center);
+    }
+    for k in 0..60 {
+        if k % 5 == 0 {
+            continue;
+        }
+        let th = -FRAC_PI_2 + TAU * k as f32 / 60.0;
+        g.circle(cx + th.cos() * r * 0.98, cy + th.sin() * r * 0.98, 1.3, 0x66000000);
+    }
+    let hand = |g: &mut Gfx, frac: f32, len: f32, width: f32, col: u32, tail: f32| {
+        let th = -FRAC_PI_2 + TAU * frac;
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(cx - th.cos() * tail, cy - th.sin() * tail);
+        pb.line_to(cx + th.cos() * len, cy + th.sin() * len);
+        if let Some(path) = pb.finish() {
+            g.px.stroke_path(&path, &gfx::paint(col), &tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+        }
+    };
+    let (h_, m_, s_) = (hh as f32, mm as f32, ss as f32);
+    hand(g, ((h_ % 12.0) + m_ / 60.0) / 12.0, r * 0.5, 7.0, 0xff1c1c1e, 0.0);
+    hand(g, (m_ + s_ / 60.0) / 60.0, r * 0.78, 5.0, 0xff1c1c1e, 0.0);
+    hand(g, s_ / 60.0, r * 0.86, 2.2, 0xffff9500, r * 0.16);
+    g.circle(cx, cy, 6.0, 0xffff9500);
+    g.circle(cx, cy, 2.5, 0xfff7f7f5);
+}
+
+/// Month grid calendar (macOS widget style): red month, weekday initials, today in a white disc.
+fn month_grid(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
+    let (tm, now): (libc::tm, i64) = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        (tm, t as i64)
+    };
+    let _ = now;
+    let today = tm.tm_mday;
+    let first_wd = ((tm.tm_wday - (today - 1) % 7) + 7) % 7;
+    let year = tm.tm_year + 1900;
+    let mon = tm.tm_mon;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let ndays = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mon as usize];
+    let pad = 22.0;
+    let (gx, gw) = (x + pad, w - 2.0 * pad);
+    let cell = gw / 7.0;
+    g.text(F::Bold, 20.0, &MONTHS[mon as usize].to_uppercase(), gx + 2.0, y + 38.0, 0xffff3b30, Align::Left);
+    let rows = ((first_wd + ndays + 6) / 7) as f32;
+    let gy = y + 64.0;
+    let rh = (y + h - 16.0 - (gy + 22.0)) / rows;
+    for (k, d) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+        g.text(F::Bold, 14.0, d, gx + cell * (k as f32 + 0.5), gy + 6.0, 0x80ffffff, Align::Center);
+    }
+    let fs = (rh * 0.55).min(18.0);
+    for day in 1..=ndays {
+        let i = first_wd + day - 1;
+        let (r, c) = ((i / 7) as f32, (i % 7) as f32);
+        let (cx, cy) = (gx + cell * (c + 0.5), gy + 22.0 + rh * (r + 0.5));
+        if day == today {
+            g.circle(cx, cy, (rh * 0.5).min(cell * 0.5) - 1.0, 0xffffffff);
+            g.text(F::Bold, fs, &day.to_string(), cx, cy + fs * 0.36, 0xff1c1c1e, Align::Center);
+        } else {
+            let col = if c == 0.0 || c == 6.0 { 0x8cffffff } else { 0xffffffff };
+            g.text(F::Semi, fs, &day.to_string(), cx, cy + fs * 0.36, col, Align::Center);
+        }
+    }
+}
+
 /// One widget, drawn to fit the rect (used on Home and on the Widgets page).
 fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h: f32) {
     let accent = app.theme.accent;
+    let rr = wradius(w, h);
     if kind == "clock" || kind == "world" {
         let (city, off) = if kind == "clock" { (local_city(), None) } else { ("CHE".to_string(), Some(5 * 3600 + 1800)) };
         clock_face(g, x, y, w, h, &city, off, app.cfg.clock12);
         return;
     }
-    g.glass(x, y, w, h, 36.0);
+    if kind == "analog" {
+        analog_face(g, x, y, w, h);
+        return;
+    }
+    g.glass(x, y, w, h, rr);
     let cx = x + w / 2.0;
     let st = app.stats.clone();
     match kind {
@@ -1050,6 +1148,15 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
             g.arc(cx, bcy, br, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * pct.min(100) as f32 / 100.0, 12.0, col);
             g.text(F::Bold, 34.0, &format!("{pct}%"), cx, bcy + 12.0, 0xffffffff, Align::Center);
             g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, cx, y + h - 18.0, 0x99ffffff, Align::Center);
+        }
+        "calendar" if h >= 220.0 && w >= 260.0 => month_grid(g, x, y, w, h),
+        "glass" => {
+            // big Liquid Glass time, like the laptop's glass-text clock
+            let t = saranpod_ui::clock();
+            let size = (h * 0.42).min(w * 0.32);
+            g.glass_text(F::Bold, size, &t, cx, y + h * 0.5 + size * 0.36, 0xffffffff, Align::Center);
+            let (wd_, d, mo) = saranpod_ui::date();
+            g.text(F::Semi, 20.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), cx, y + h - 26.0, 0xb3ffffff, Align::Center);
         }
         "calendar" => {
             let (wd_, d, mo) = saranpod_ui::date();
@@ -1121,29 +1228,47 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     wd::backdrop(g, wp.as_ref(), accent, 0x66000000);
     wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
     page_dots(g, 0);
-    wd::header(g, "Widgets", "A adds to Home (up to 2) · ✓ = on Home", false, accent, None, None);
-    let (gap, ch) = (20.0f32, 196.0f32);
-    let cw = (W as f32 - 64.0 - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
+    // 3 columns, two big rows on screen; the page scrolls a row at a time
+    let rows = (NW + WCOLS - 1) / WCOLS;
+    if sel < NW {
+        let r = sel / WCOLS;
+        if r < app.wscroll {
+            app.wscroll = r;
+        } else if r > app.wscroll + 1 {
+            app.wscroll = r - 1;
+        }
+    }
+    let (m, gap, ch) = (28.0f32, 22.0f32, 250.0f32);
+    let cw = (W as f32 - 2.0 * m - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
+    let top = 88.0;
     for (i, (key, name)) in WIDGETS.iter().enumerate() {
         let (r, c) = (i / WCOLS, i % WCOLS);
-        let x = 32.0 + c as f32 * (cw + gap);
-        let y = 176.0 + r as f32 * (ch + 22.0);
+        if r < app.wscroll || r > app.wscroll + 1 {
+            continue;
+        }
+        let x = m + c as f32 * (cw + gap);
+        let y = top + (r - app.wscroll) as f32 * (ch + gap);
         if sel == i {
-            g.focus(x, y, cw, ch, 36.0);
+            g.focus(x, y, cw, ch, wradius(cw, ch));
         }
         draw_widget(g, app, key, x, y, cw, ch);
         if app.cfg.home.iter().any(|h| h == key) {
             // small green check badge on the corner, like iOS selection
-            let (bx, by) = (x + cw - 8.0, y + 8.0);
+            let (bx, by) = (x + cw - 10.0, y + 10.0);
             g.circle(bx, by, 17.0, 0xff1c1c20);
             g.circle(bx, by, 14.0, 0xff34c759);
             g.text(F::Bold, 17.0, "✓", bx, by + 6.0, 0xffffffff, Align::Center);
         }
         let _ = name;
     }
+    // scroll position: small dots on the right edge
+    for r in 0..rows.saturating_sub(1) {
+        let on = r == app.wscroll;
+        g.pill(W as f32 - 13.0, top + 200.0 + r as f32 * 26.0, 6.0, if on { 20.0 } else { 6.0 }, 3.0, if on { 0xe6ffffff } else { 0x59ffffff });
+    }
     // settings strip
-    let (sx, sy, sw, sh) = (32.0f32, 618.0f32, W as f32 - 64.0, 78.0f32);
-    g.glass(sx, sy, sw, sh, 39.0);
+    let (sx, sy, sw, sh) = (m, 628.0f32, W as f32 - 2.0 * m, 72.0f32);
+    g.glass(sx, sy, sw, sh, 36.0);
     let tw = sw / WSETTINGS.len() as f32;
     for (k, key) in WSETTINGS.iter().enumerate() {
         let tx = sx + k as f32 * tw;
@@ -1155,7 +1280,7 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
             _ => ("Wallpaper", app.cfg.wallpaper, None),
         };
         if sel == NW + k {
-            g.pill(tx + 8.0, sy + 8.0, tw - 16.0, sh - 16.0, (sh - 16.0) / 2.0, 0x33ffffff);
+            g.pill(tx + 7.0, sy + 7.0, tw - 14.0, sh - 14.0, (sh - 14.0) / 2.0, 0x33ffffff);
         }
         g.text(F::Semi, 19.0, label, tx + 18.0, sy + sh / 2.0 + 7.0, 0xffffffff, Align::Left);
         match value {
@@ -1165,7 +1290,8 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
             None => switch(g, tx + tw - 66.0, sy + sh / 2.0, on),
         }
     }
-    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", if sel < NW { "Add / Remove" } else { "Switch" })]);
+    let add = if sel < NW && app.cfg.home.iter().any(|h| h == WIDGETS[sel].0) { "Remove from Home" } else if sel < NW { "Add to Home" } else { "Switch" };
+    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", add)]);
 }
 
 // ---------------------------------------------------------------- Control Centre (iOS 27)
@@ -1386,6 +1512,7 @@ fn main() {
         cc: None,
         cc_confirm: None,
         sleep_req: false,
+        wscroll: 0,
         now: false,
         np_style: saranpod_ui::nowplaying::load().0,
         widget_style: saranpod_ui::nowplaying::load().1,
@@ -1399,6 +1526,7 @@ fn main() {
             Some(("menu", v)) => app.menu_sel = v.parse().unwrap_or(0).min(MENU.len() - 1),
             Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(app.dock.len().saturating_sub(1)),
             Some(("page", "widgets")) => app.widgets = Some(0),
+            Some(("wsel", v)) => app.widgets = v.parse().ok(),
             Some(("cc", "1")) => app.cc = Some(0),
             Some(("lib", v)) => {
                 // came back from an app opened in the App Library: return there
@@ -1856,7 +1984,7 @@ fn main() {
         if !toast_live {
             app.toast = None;
         }
-        let clock_visible = app.cc.is_none() && app.lib.is_none() && app.stack.is_empty() && (app.widgets.is_some() || app.cfg.home.iter().any(|w| w == "clock" || w == "world"));
+        let clock_visible = app.cc.is_none() && app.lib.is_none() && app.stack.is_empty() && (app.widgets.is_some() || app.cfg.home.iter().any(|w| matches!(w.as_str(), "clock" | "world" | "analog" | "glass")));
         let period = if app.music.playing { 500 } else if clock_visible { 1000 } else { 10_000 };
         if Gfx::shot_pending() {
             dirty = true;
