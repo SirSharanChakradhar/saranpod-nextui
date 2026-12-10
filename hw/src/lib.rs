@@ -231,9 +231,9 @@ fn disp_ioctl(req: libc::c_ulong, mut args: [libc::c_ulong; 4]) -> bool {
 /// The panel's backlight still glows noticeably at its minimum, so the lowest steps keep
 /// the backlight at 1 and darken the picture itself through the display's colour table.
 const STEPS: [(i32, f64); 11] = [
-    (1, 0.10),
-    (1, 0.25),
-    (1, 0.55),
+    (1, 0.22),
+    (1, 0.40),
+    (1, 0.65),
     (1, 1.0),
     (12, 1.0),
     (28, 1.0),
