@@ -125,6 +125,8 @@ const WSETTINGS: [&str; 6] = ["clocks", "clock12", "accent", "wallpaper", "widge
 struct Stats {
     sd_free: f64, // GB
     sd_total: f64,
+    int_free: f64, // internal memory: system space + the UDISK partition
+    int_total: f64,
     ip: String,
     mem_pct: f32,
     temp: f32,
@@ -137,11 +139,22 @@ impl Stats {
     fn read() -> Stats {
         let mut st = Stats::default();
         unsafe {
-            let mut v: libc::statvfs = std::mem::zeroed();
-            if libc::statvfs(c"/mnt/SDCARD".as_ptr(), &mut v) == 0 {
-                let gb = |n: u64| n as f64 * v.f_frsize as f64 / 1e9;
-                st.sd_free = gb(v.f_bavail as u64);
-                st.sd_total = gb(v.f_blocks as u64);
+            // (free, total) in GB
+            let fs = |p: &std::ffi::CStr| -> Option<(f64, f64)> {
+                let mut v: libc::statvfs = std::mem::zeroed();
+                (libc::statvfs(p.as_ptr(), &mut v) == 0).then(|| {
+                    let gb = |n: u64| n as f64 * v.f_frsize as f64 / 1e9;
+                    (gb(v.f_bavail as u64), gb(v.f_blocks as u64))
+                })
+            };
+            if let Some((f, t)) = fs(c"/mnt/SDCARD") {
+                (st.sd_free, st.sd_total) = (f, t);
+            }
+            for p in [c"/", c"/mnt/UDISK"] {
+                if let Some((f, t)) = fs(p) {
+                    st.int_free += f;
+                    st.int_total += t;
+                }
             }
             let mut ifs: *mut libc::ifaddrs = std::ptr::null_mut();
             if libc::getifaddrs(&mut ifs) == 0 {
@@ -1252,13 +1265,18 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
         }
         "storage" => {
             g.text(F::Semi, 22.0, "Storage", x + 24.0, y + 40.0, 0xffffffff, Align::Left);
-            g.text(F::Med, 18.0, "SD card", x + w - 24.0, y + 40.0, 0x80ffffff, Align::Right);
-            g.text(F::Bold, (h * 0.2).min(36.0), &format!("{} GB free", gb(st.sd_free)), x + 24.0, y + h * 0.6, 0xffffffff, Align::Left);
-            let used = if st.sd_total > 0.0 { (1.0 - st.sd_free / st.sd_total) as f32 } else { 0.0 };
-            let (bx, bw, by) = (x + 24.0, w - 48.0, y + h - 56.0);
-            g.pill(bx, by, bw, 10.0, 5.0, 0x33ffffff);
-            g.pill(bx, by, (bw * used).max(10.0), 10.0, 5.0, if used > 0.9 { 0xffff9f0a } else { 0xff0a84ff });
-            g.text(F::Med, 18.0, &format!("{} of {} GB used", gb(st.sd_total - st.sd_free), gb(st.sd_total)), x + 24.0, y + h - 18.0, 0x99ffffff, Align::Left);
+            let (bx, bw) = (x + 24.0, w - 48.0);
+            // one row per storage: name, "free of total", used bar
+            let row = |g: &mut Gfx, yy: f32, label: &str, free: f64, total: f64, c: u32| {
+                g.text(F::Med, 19.0, label, bx, yy, 0xb3ffffff, Align::Left);
+                let val = if total > 0.0 { format!("{} GB free of {}", gb(free), gb(total)) } else { "Not found".into() };
+                g.text(F::Semi, 19.0, &val, bx + bw, yy, 0xffffffff, Align::Right);
+                let used = if total > 0.0 { (1.0 - free / total) as f32 } else { 0.0 };
+                g.pill(bx, yy + 10.0, bw, 7.0, 3.5, 0x33ffffff);
+                g.pill(bx, yy + 10.0, (bw * used.clamp(0.0, 1.0)).max(7.0), 7.0, 3.5, if used > 0.9 { 0xffff9f0a } else { c });
+            };
+            row(g, y + h * 0.42, "Internal", st.int_free, st.int_total, 0xff0a84ff);
+            row(g, y + h * 0.68, "SD card", st.sd_free, st.sd_total, 0xff30d158);
         }
         "wifi" => {
             let on = app.sys.wifi();
