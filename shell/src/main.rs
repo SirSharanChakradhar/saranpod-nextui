@@ -2,6 +2,8 @@
 // Games are launched through NextUI's own emulator paks; NextUI themes (Aesthetics /
 // NextUI-Themes) provide console art and wallpapers. Music comes from SaranPod Music's
 // background service, which keeps playing while you browse.
+mod apps;
+
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::ipc::{self, State};
 use saranpod_ui::theme::{SD, Theme};
@@ -60,7 +62,7 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 9] = [
+const WIDGETS: [(&str, &str); 11] = [
     ("clock", "Clock"),
     ("world", "World Clock"),
     ("calendar", "Calendar"),
@@ -70,16 +72,20 @@ const WIDGETS: [(&str, &str); 9] = [
     ("wifi", "Wi-Fi"),
     ("storage", "Storage"),
     ("system", "System"),
+    ("speed", "Speed Test"),
+    ("lan", "LAN Devices"),
 ];
 const NW: usize = WIDGETS.len();
 /// Widgets page grid: 4 square cells a row; small widgets take 1 cell, medium ones 2 (like iOS).
 const WCOLS: usize = 4;
-const WLAYOUT: [(&str, usize); 9] = [
+const WLAYOUT: [(&str, usize); 11] = [
     ("calendar", 2),
     ("battery", 1),
     ("wifi", 1),
     ("storage", 2),
     ("system", 2),
+    ("speed", 1),
+    ("lan", 1),
     ("clock", 1),
     ("world", 1),
     ("analog", 1),
@@ -391,6 +397,7 @@ enum Zone {
     Menu,
     Music,
     Dock,
+    Pin, // a widget pinned to Home (pin_sel)
 }
 
 // (title, fallback glyph, action, Cuscon icon in res/icons/ui)
@@ -470,6 +477,8 @@ struct App {
     zone: Zone,
     menu_sel: usize,
     dock_sel: usize,
+    pin_sel: usize,
+    apps: apps::Apps,
     dock: Vec<usize>,
     music: State,
     art_path: String,
@@ -813,7 +822,11 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         let n = pinned.len() as f32;
         let sw = (uw - 20.0 * (n - 1.0)) / n;
         for (k, w) in pinned.iter().enumerate() {
-            draw_widget(g, app, w, ux + k as f32 * (sw + 20.0), sy, sw, sh);
+            let wx = ux + k as f32 * (sw + 20.0);
+            if app.zone == Zone::Pin && app.pin_sel == k {
+                g.focus(wx, sy, sw, sh, wradius(sw, sh));
+            }
+            draw_widget(g, app, w, wx, sy, sw, sh);
         }
     }
     page_dots(g, 1);
@@ -1159,6 +1172,11 @@ fn month_grid(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
 fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h: f32) {
     let accent = app.theme.accent;
     let rr = wradius(w, h);
+    if apps::is_app(kind) {
+        g.glass(x, y, w, h, rr);
+        app.apps.tile(g, kind, x, y, w, h);
+        return;
+    }
     if kind == "clock" || kind == "world" {
         let (city, off) = if kind == "clock" { (local_city(), None) } else { ("CHE".to_string(), Some(5 * 3600 + 1800)) };
         clock_face(g, x, y, w, h, &city, off, app.cfg.clock12);
@@ -1344,7 +1362,11 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
         }
     }
     let add = if sel < NW && app.cfg.home.iter().any(|h| h == WIDGETS[sel].0) { "Remove from Home" } else if sel < NW { "Add to Home" } else { "Switch" };
-    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", add)]);
+    if sel < NW && apps::is_app(WIDGETS[sel].0) {
+        wd::hints(g, &[("Y", add)], &[("B", "Back"), ("A", "Open")]);
+    } else {
+        wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", add)]);
+    }
 }
 
 // ---------------------------------------------------------------- Control Centre (iOS 27)
@@ -1412,7 +1434,18 @@ fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
     let mut t: Vec<(Zone, usize, Rect4)> = (0..MENU.len()).map(|i| (Zone::Menu, i, (mx + 12.0, ry0 + i as f32 * rh, mw - 24.0, rh))).collect();
     let (ux, uy) = (mx + mw + 20.0, my);
     let uh = if app.cfg.home.is_empty() { mh } else { 320.0 };
-    t.push((Zone::Music, 0, (ux, uy, W as f32 - 32.0 - ux, uh)));
+    let uw = W as f32 - 32.0 - ux;
+    t.push((Zone::Music, 0, (ux, uy, uw, uh)));
+    let pinned: Vec<&String> = app.cfg.home.iter().take(2).collect();
+    if !pinned.is_empty() {
+        let sy = uy + uh + 20.0;
+        let sh = my + mh - sy;
+        let n = pinned.len() as f32;
+        let sw = (uw - 20.0 * (n - 1.0)) / n;
+        for k in 0..pinned.len() {
+            t.push((Zone::Pin, k, (ux + k as f32 * (sw + 20.0), sy, sw, sh)));
+        }
+    }
     let n = app.dock.len();
     let (isz, gap) = (84.0f32, 26.0f32);
     let dw = n as f32 * isz + (n as f32 - 1.0) * gap + 48.0;
@@ -1576,6 +1609,36 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
 
 // ---------------------------------------------------------------- main
 
+/// Test hook: button presses written to /tmp/saranpod_cmd (one per line: a b x y l1 r1
+/// start select menu up down left right) are fed in as if pressed. /tmp is RAM only.
+fn test_input() -> Vec<Event> {
+    use sdl2::joystick::HatState;
+    let Ok(t) = std::fs::read_to_string("/tmp/saranpod_cmd") else { return vec![] };
+    let _ = std::fs::remove_file("/tmp/saranpod_cmd");
+    let btn = |b: u8| Event::JoyButtonDown { timestamp: 0, which: 0, button_idx: b };
+    let hat = |h: HatState| Event::JoyHatMotion { timestamp: 0, which: 0, hat_idx: 0, state: h };
+    t.split_whitespace()
+        .filter_map(|w| {
+            Some(match w {
+                "a" => btn(B_A),
+                "b" => btn(B_B),
+                "x" => btn(B_X),
+                "y" => btn(B_Y),
+                "l1" => btn(B_L1),
+                "r1" => btn(B_R1),
+                "start" => btn(B_START),
+                "select" => btn(B_SELECT),
+                "menu" => btn(B_MENU),
+                "up" => hat(HatState::Up),
+                "down" => hat(HatState::Down),
+                "left" => hat(HatState::Left),
+                "right" => hat(HatState::Right),
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
 fn main() {
     saranpod_ui::init_log("SaranPod");
     log("SaranPod theme starting");
@@ -1608,6 +1671,8 @@ fn main() {
         zone: Zone::Menu,
         menu_sel: 0,
         dock_sel: 0,
+        pin_sel: 0,
+        apps: apps::Apps::new(),
         dock: dock_apps(),
         music: State::default(),
         art_path: String::new(),
@@ -1626,6 +1691,8 @@ fn main() {
     for l in resume.lines() {
         match l.split_once('=') {
             Some(("zone", "music")) => app.zone = Zone::Music,
+            Some(("zone", "pin")) => app.zone = Zone::Pin,
+            Some(("app", v)) => app.apps.open(v),
             Some(("zone", "dock")) => app.zone = Zone::Dock,
             Some(("menu", v)) => app.menu_sel = v.parse().unwrap_or(0).min(MENU.len() - 1),
             Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(app.dock.len().saturating_sub(1)),
@@ -1662,6 +1729,7 @@ fn main() {
         let first = events.wait_event_timeout(if screen_on { 16 } else { 250 });
         let mut evs: Vec<Event> = first.into_iter().collect();
         evs.extend(events.poll_iter());
+        evs.extend(test_input());
         for e in evs {
             dirty = true;
             match e {
@@ -1671,6 +1739,11 @@ fn main() {
                     app.sys.backlight(screen_on);
                 }
                 Event::JoyButtonDown { button_idx, .. } if screen_on => {
+                    // an open pop-up app takes every button
+                    if app.apps.open.is_some() {
+                        app.apps.button(button_idx);
+                        continue;
+                    }
                     // Control Centre overlay
                     if let Some(sel) = app.cc {
                         let id = cc_items()[sel].0;
@@ -1744,7 +1817,8 @@ fn main() {
                     // Widgets page
                     if let Some(sel) = app.widgets {
                         match button_idx {
-                            B_A if sel < NW => {
+                            B_A if sel < NW && apps::is_app(WIDGETS[sel].0) => app.apps.open(WIDGETS[sel].0),
+                            B_A | B_Y if sel < NW => {
                                 let key = WIDGETS[sel].0.to_string();
                                 if let Some(p) = app.cfg.home.iter().position(|h| *h == key) {
                                     app.cfg.home.remove(p);
@@ -1847,6 +1921,15 @@ fn main() {
                                         }
                                     }
                                     Zone::Dock => app.activate_dock(),
+                                    Zone::Pin => {
+                                        if let Some(key) = app.cfg.home.get(app.pin_sel).cloned() {
+                                            if apps::is_app(&key) {
+                                                app.apps.open(&key);
+                                            } else if let Some(i) = WIDGETS.iter().position(|w| w.0 == key) {
+                                                app.widgets = Some(i); // show it on the Widgets page
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 app.activate();
@@ -1892,6 +1975,10 @@ fn main() {
                         _ => 0,
                     };
                     held = None;
+                    if app.apps.open.is_some() {
+                        app.apps.hat(dx, dy);
+                        continue;
+                    }
                     if let Some(sel) = app.cc {
                         let id = cc_items()[sel].0;
                         if dy != 0 && id == "vol" {
@@ -1961,6 +2048,7 @@ fn main() {
                             Zone::Menu => app.menu_sel,
                             Zone::Music => 0,
                             Zone::Dock => app.dock_sel,
+                            Zone::Pin => app.pin_sel,
                         };
                         let cur = t.iter().position(|x| x.0 == app.zone && x.1 == cur_sel).unwrap_or(0);
                         match geo_move(&rects, cur, dx, dy) {
@@ -1970,6 +2058,7 @@ fn main() {
                                 match z {
                                     Zone::Menu => app.menu_sel = i,
                                     Zone::Dock => app.dock_sel = i,
+                                    Zone::Pin => app.pin_sel = i,
                                     Zone::Music => {}
                                 }
                             }
@@ -2029,6 +2118,9 @@ fn main() {
             }
             app.music = ns;
         }
+        if app.apps.poll() {
+            dirty = true;
+        }
         if last_stats.elapsed() > Duration::from_secs(5) {
             last_stats = Instant::now();
             app.stats = Stats::read();
@@ -2073,6 +2165,10 @@ fn main() {
         if let Some(sel) = app.cc {
             draw_cc(&mut g, &mut app, sel);
         }
+        if app.apps.open.is_some() {
+            let accent = app.theme.accent;
+            app.apps.draw(&mut g, accent);
+        }
         if let Some((s, _)) = app.toast.clone() {
             wd::toast(&mut g, &s);
         }
@@ -2085,6 +2181,7 @@ fn main() {
         Zone::Menu => "menu",
         Zone::Music => "music",
         Zone::Dock => "dock",
+        Zone::Pin => "pin",
     };
     let lib = match &app.lib {
         Some(l) => match l.open {
@@ -2097,3 +2194,4 @@ fn main() {
     app.sys.backlight(true);
     log("SaranPod theme exit");
 }
+

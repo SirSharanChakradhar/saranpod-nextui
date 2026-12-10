@@ -616,6 +616,104 @@ impl Gfx {
                 self.pill(cx - s * 0.05, cy - s * 0.06, s * 0.1, s * 0.3, s * 0.05, 0xff1c1c20);
                 self.circle(cx, cy - s * 0.2, s * 0.06, 0xff1c1c20);
             }
+            "dot" => self.circle(cx, cy, s * 0.22, c),
+            "tv" => {
+                let (w, h) = (s * 0.9, s * 0.58);
+                let mut pb = PathBuilder::new();
+                pb.push_rect(Rect::from_xywh(cx - w / 2.0, cy - h / 2.0 - s * 0.06, w, h).unwrap_or(Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()));
+                self.stroke(pb, s * 0.09, c);
+                self.pill(cx - s * 0.22, cy + h / 2.0 + s * 0.04, s * 0.44, s * 0.08, s * 0.04, c);
+            }
+            "phone" => {
+                let (w, h) = (s * 0.48, s * 0.86);
+                if let Some(p) = rrect(cx - w / 2.0, cy - h / 2.0, w, h, s * 0.1) {
+                    self.px.stroke_path(&p, &paint(c), &Stroke { width: s * 0.09, ..Default::default() }, Transform::identity(), None);
+                }
+                self.pill(cx - s * 0.08, cy - h / 2.0 + s * 0.1, s * 0.16, s * 0.05, s * 0.025, c);
+            }
+            "laptop" => {
+                let (w, h) = (s * 0.72, s * 0.46);
+                if let Some(p) = rrect(cx - w / 2.0, cy - h / 2.0 - s * 0.1, w, h, s * 0.06) {
+                    self.px.stroke_path(&p, &paint(c), &Stroke { width: s * 0.09, ..Default::default() }, Transform::identity(), None);
+                }
+                self.pill(cx - s * 0.48, cy + h / 2.0 - s * 0.02, s * 0.96, s * 0.1, s * 0.05, c);
+            }
+            "book" => {
+                for d in [-1.0f32, 1.0] {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx, cy - s * 0.3);
+                    pb.quad_to(cx + d * s * 0.2, cy - s * 0.4, cx + d * s * 0.44, cy - s * 0.34);
+                    pb.line_to(cx + d * s * 0.44, cy + s * 0.32);
+                    pb.quad_to(cx + d * s * 0.2, cy + s * 0.26, cx, cy + s * 0.36);
+                    pb.close();
+                    self.fill_path(pb, c);
+                }
+            }
+            "server" => {
+                for i in 0..3 {
+                    let y = cy - s * 0.36 + i as f32 * s * 0.26;
+                    self.pill(cx - s * 0.4, y, s * 0.8, s * 0.2, s * 0.06, c);
+                    self.circle(cx + s * 0.26, y + s * 0.1, s * 0.035, 0xff1c1c20);
+                }
+            }
+            "gamepad" => {
+                self.pill(cx - s * 0.46, cy - s * 0.22, s * 0.92, s * 0.48, s * 0.22, c);
+                self.pill(cx - s * 0.32, cy - s * 0.03, s * 0.2, s * 0.06, s * 0.03, 0xff1c1c20);
+                self.pill(cx - s * 0.25, cy - s * 0.1, s * 0.06, s * 0.2, s * 0.03, 0xff1c1c20);
+                self.circle(cx + s * 0.18, cy - s * 0.02, s * 0.05, 0xff1c1c20);
+                self.circle(cx + s * 0.29, cy + s * 0.07, s * 0.05, 0xff1c1c20);
+            }
+            "remote" => {
+                let (w, h) = (s * 0.42, s * 0.9);
+                self.pill(cx - w / 2.0, cy - h / 2.0, w, h, w / 2.0, c);
+                self.circle(cx, cy - s * 0.2, s * 0.12, 0xff1c1c20);
+                self.circle(cx, cy - s * 0.2, s * 0.05, c);
+                self.circle(cx, cy + s * 0.08, s * 0.04, 0xff1c1c20);
+                self.circle(cx, cy + s * 0.22, s * 0.04, 0xff1c1c20);
+            }
+            "memo" => {
+                let (w, h) = (s * 0.7, s * 0.82);
+                self.pill(cx - w / 2.0, cy - h / 2.0, w, h, s * 0.12, c);
+                for i in 0..3 {
+                    let lw = if i == 2 { w * 0.4 } else { w * 0.64 };
+                    self.pill(cx - w * 0.32, cy - h * 0.22 + i as f32 * h * 0.22, lw, s * 0.07, s * 0.035, 0xff1c1c20);
+                }
+            }
+            "sparkle" => {
+                // eight soft rays (used for the AI assistant app)
+                for k in 0..8 {
+                    let th = std::f32::consts::TAU * k as f32 / 8.0 + 0.2;
+                    let len = if k % 2 == 0 { s * 0.46 } else { s * 0.34 };
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx, cy);
+                    pb.line_to(cx + th.cos() * len, cy + th.sin() * len);
+                    self.stroke(pb, s * 0.13, c);
+                }
+            }
+            "check" => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.3, cy);
+                pb.line_to(cx - s * 0.08, cy + s * 0.24);
+                pb.line_to(cx + s * 0.32, cy - s * 0.24);
+                self.stroke(pb, s * 0.13, c);
+            }
+            "xmark" => {
+                for d in [-1.0f32, 1.0] {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx - s * 0.26, cy - d * s * 0.26);
+                    pb.line_to(cx + s * 0.26, cy + d * s * 0.26);
+                    self.stroke(pb, s * 0.13, c);
+                }
+            }
+            "down" | "up" => {
+                let d = if name == "down" { 1.0 } else { -1.0 };
+                self.pill(cx - s * 0.05, cy - s * 0.32, s * 0.1, s * 0.6, s * 0.05, c);
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.26, cy + d * s * 0.06);
+                pb.line_to(cx, cy + d * s * 0.34);
+                pb.line_to(cx + s * 0.26, cy + d * s * 0.06);
+                self.stroke(pb, s * 0.1, c);
+            }
             _ => self.note(cx, cy, s, c),
         }
     }

@@ -9,3 +9,4 @@ sdl2.workspace = true
 tiny-skia.workspace = true
 libc.workspace = true
 serde_json.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
