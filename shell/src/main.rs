@@ -105,10 +105,6 @@ fn wslots(clocks: bool) -> Vec<(usize, usize, usize, usize)> {
     out
 }
 
-/// The slot in `row` covering column `c` (or the nearest one).
-fn wslot_at(slots: &[(usize, usize, usize, usize)], row: usize, c: usize) -> Option<usize> {
-    slots.iter().filter(|s| s.1 == row).min_by_key(|s| if c >= s.2 && c < s.2 + s.3 { 0 } else { (s.2 as i32 - c as i32).unsigned_abs() as usize + 1 }).map(|s| s.0)
-}
 /// Settings shown on the Widgets page, under the widgets.
 const WSETTINGS: [&str; 6] = ["clocks", "clock12", "accent", "wallpaper", "widget", "player"];
 
@@ -472,7 +468,6 @@ struct App {
     wscroll: usize,         // first widget row shown on the Widgets page
     stats: Stats,
     zone: Zone,
-    above: Zone, // zone to go back to from the dock
     menu_sel: usize,
     dock_sel: usize,
     dock: Vec<usize>,
@@ -1379,19 +1374,71 @@ fn cc_items() -> Vec<(&'static str, f32, f32, f32, f32)> {
 
 /// Move focus to the nearest tile in a direction.
 fn cc_move(sel: usize, dx: i32, dy: i32) -> Option<usize> {
-    let it = cc_items();
-    let (_, x, y, w, h) = it[sel];
+    let r: Vec<Rect4> = cc_items().iter().map(|&(_, x, y, w, h)| (x, y, w, h)).collect();
+    geo_move(&r, sel, dx, dy)
+}
+
+type Rect4 = (f32, f32, f32, f32);
+
+/// Free D-pad movement: from rect `sel`, jump to the nearest rect in the pressed direction.
+/// Rects that overlap along the other axis win (straight line first), then the closest.
+fn geo_move(rects: &[Rect4], sel: usize, dx: i32, dy: i32) -> Option<usize> {
+    let &(x, y, w, h) = rects.get(sel)?;
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    it.iter()
+    rects
+        .iter()
         .enumerate()
         .filter(|(i, _)| *i != sel)
-        .filter_map(|(i, &(_, x2, y2, w2, h2))| {
+        .filter_map(|(i, &(x2, y2, w2, h2))| {
             let (ex, ey) = (x2 + w2 / 2.0 - cx, y2 + h2 / 2.0 - cy);
-            let (main, side) = if dx != 0 { (ex * dx as f32, ey.abs()) } else { (ey * dy as f32, ex.abs()) };
-            (main > 20.0).then_some((i, main + side * 2.0))
+            // gap between the edges along the direction of travel
+            let (main, gap, overlap, side) = if dx != 0 {
+                let gap = if dx > 0 { x2 - (x + w) } else { x - (x2 + w2) };
+                (ex * dx as f32, gap, (y2 < y + h && y2 + h2 > y), ey.abs())
+            } else {
+                let gap = if dy > 0 { y2 - (y + h) } else { y - (y2 + h2) };
+                (ey * dy as f32, gap, (x2 < x + w && x2 + w2 > x), ex.abs())
+            };
+            (main > 4.0 && gap > -10.0).then_some((i, gap.max(0.0) + side * if overlap { 0.5 } else { 2.5 } + if overlap { 0.0 } else { 400.0 }))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
+}
+
+/// Everything you can select on Home, in screen space: menu rows, the music card, dock icons.
+fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
+    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
+    let (rh, ry0) = (70.0, my + 116.0);
+    let mut t: Vec<(Zone, usize, Rect4)> = (0..MENU.len()).map(|i| (Zone::Menu, i, (mx + 12.0, ry0 + i as f32 * rh, mw - 24.0, rh))).collect();
+    let (ux, uy) = (mx + mw + 20.0, my);
+    let uh = if app.cfg.home.is_empty() { mh } else { 320.0 };
+    t.push((Zone::Music, 0, (ux, uy, W as f32 - 32.0 - ux, uh)));
+    let n = app.dock.len();
+    let (isz, gap) = (84.0f32, 26.0f32);
+    let dw = n as f32 * isz + (n as f32 - 1.0) * gap + 48.0;
+    let (dx, dy, dh) = (W as f32 / 2.0 - dw / 2.0, 628.0f32, 120.0f32);
+    for k in 0..n {
+        t.push((Zone::Dock, k, (dx + 24.0 + k as f32 * (isz + gap), dy + (dh - isz) / 2.0, isz, isz)));
+    }
+    t
+}
+
+/// Widgets page targets in page space (unscrolled): widget tiles, then the settings strip.
+fn widget_targets(clocks: bool) -> Vec<(usize, Rect4)> {
+    let slots = wslots(clocks);
+    let (m, gap) = (28.0f32, 22.0f32);
+    let cell = (W as f32 - 2.0 * m - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
+    let rows = slots.last().map(|s| s.1 + 1).unwrap_or(1);
+    let mut t: Vec<(usize, Rect4)> = slots
+        .iter()
+        .map(|&(i, r, c, span)| (i, (m + c as f32 * (cell + gap), r as f32 * (cell + gap), cell * span as f32 + gap * (span as f32 - 1.0), cell)))
+        .collect();
+    let sy = rows as f32 * (cell + gap);
+    let tw = (W as f32 - 2.0 * m) / WSETTINGS.len() as f32;
+    for k in 0..WSETTINGS.len() {
+        t.push((NW + k, (m + k as f32 * tw, sy, tw, 72.0)));
+    }
+    t
 }
 
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
@@ -1559,7 +1606,6 @@ fn main() {
         widgets: None,
         stats: Stats::read(),
         zone: Zone::Menu,
-        above: Zone::Menu,
         menu_sel: 0,
         dock_sel: 0,
         dock: dock_apps(),
@@ -1869,40 +1915,16 @@ fn main() {
                         continue;
                     }
                     if let Some(sel) = app.widgets {
-                        let slots = wslots(app.cfg.clocks);
-                        let last_row = slots.last().map(|s| s.1).unwrap_or(0);
-                        let ns = if sel < NW {
-                            let cur = slots.iter().find(|s| s.0 == sel).copied().unwrap_or(slots[0]);
-                            let (_, r, c, span) = cur;
-                            let mid = c + (span - 1) / 2;
-                            if dx != 0 {
-                                let row: Vec<_> = slots.iter().filter(|s| s.1 == r).collect();
-                                let pos = row.iter().position(|s| s.0 == cur.0).unwrap_or(0) as i32 + dx;
-                                if pos >= row.len() as i32 {
-                                    app.widgets = None; // → Home
-                                    continue;
-                                }
-                                row[pos.max(0) as usize].0
-                            } else if dy > 0 && r == last_row {
-                                NW + 1 + (mid * (WSETTINGS.len() - 1) / WCOLS) // down into the settings strip
-                            } else if dy > 0 {
-                                wslot_at(&slots, r + 1, mid).unwrap_or(sel)
-                            } else if dy < 0 && r > 0 {
-                                wslot_at(&slots, r - 1, mid).unwrap_or(sel)
-                            } else {
-                                sel
-                            }
-                        } else {
-                            let k = sel - NW;
-                            if dy < 0 {
-                                let c = (k * WCOLS / WSETTINGS.len()).min(WCOLS - 1);
-                                wslot_at(&slots, last_row, c).unwrap_or(0)
-                            } else if dx > 0 && k == WSETTINGS.len() - 1 {
-                                app.widgets = None;
+                        let t = widget_targets(app.cfg.clocks);
+                        let rects: Vec<Rect4> = t.iter().map(|x| x.1).collect();
+                        let cur = t.iter().position(|x| x.0 == sel).unwrap_or(0);
+                        let ns = match geo_move(&rects, cur, dx, dy) {
+                            Some(k) => t[k].0,
+                            None if dx > 0 => {
+                                app.widgets = None; // nothing further right → Home
                                 continue;
-                            } else {
-                                NW + (k as i32 + dx).clamp(0, WSETTINGS.len() as i32 - 1) as usize
                             }
+                            None => sel,
                         };
                         app.widgets = Some(ns);
                         continue;
@@ -1932,62 +1954,29 @@ fn main() {
                         continue;
                     }
                     if app.stack.is_empty() {
-                        match app.zone {
-                            Zone::Menu => {
-                                if dx < 0 {
-                                    app.widgets = Some(wslots(app.cfg.clocks)[0].0); // ← Widgets page
-                                }
-                                if dy < 0 && app.menu_sel == 0 {
-                                    app.cc = Some(0); // pull down Control Centre
-                                } else if dy < 0 && app.menu_sel > 0 {
-                                    app.menu_sel -= 1;
-                                } else if dy > 0 {
-                                    if app.menu_sel + 1 < MENU.len() {
-                                        app.menu_sel += 1;
-                                    } else {
-                                        app.above = Zone::Menu;
-                                        app.zone = Zone::Dock;
-                                    }
-                                }
-                                if dx > 0 {
-                                    app.zone = Zone::Music;
+                        // free movement across Home; off an edge goes to the next page
+                        let t = home_targets(&app);
+                        let rects: Vec<Rect4> = t.iter().map(|x| x.2).collect();
+                        let cur_sel = match app.zone {
+                            Zone::Menu => app.menu_sel,
+                            Zone::Music => 0,
+                            Zone::Dock => app.dock_sel,
+                        };
+                        let cur = t.iter().position(|x| x.0 == app.zone && x.1 == cur_sel).unwrap_or(0);
+                        match geo_move(&rects, cur, dx, dy) {
+                            Some(k) => {
+                                let (z, i, _) = t[k];
+                                app.zone = z;
+                                match z {
+                                    Zone::Menu => app.menu_sel = i,
+                                    Zone::Dock => app.dock_sel = i,
+                                    Zone::Music => {}
                                 }
                             }
-                            Zone::Music => {
-                                if dx < 0 {
-                                    app.zone = Zone::Menu;
-                                }
-                                if dx > 0 {
-                                    app.act(Act::Apps); // → App Library
-                                }
-                                if dy < 0 {
-                                    app.cc = Some(0);
-                                }
-                                if dy > 0 {
-                                    app.above = Zone::Music;
-                                    app.zone = Zone::Dock;
-                                }
-                            }
-                            Zone::Dock => {
-                                let n = app.dock.len();
-                                if dx < 0 {
-                                    if app.dock_sel > 0 {
-                                        app.dock_sel -= 1;
-                                    } else {
-                                        app.widgets = Some(wslots(app.cfg.clocks)[0].0);
-                                    }
-                                }
-                                if dx > 0 {
-                                    if app.dock_sel + 1 < n {
-                                        app.dock_sel += 1;
-                                    } else {
-                                        app.act(Act::Apps);
-                                    }
-                                }
-                                if dy < 0 {
-                                    app.zone = app.above;
-                                }
-                            }
+                            None if dx < 0 => app.widgets = Some(wslots(app.cfg.clocks)[0].0), // ← Widgets page
+                            None if dx > 0 => app.act(Act::Apps),                                  // → App Library
+                            None if dy < 0 => app.cc = Some(0),                                    // pull down Control Centre
+                            None => {}
                         }
                     } else {
                         held = if dy != 0 { Some((dy, Instant::now(), Instant::now())) } else { None };
