@@ -198,6 +198,8 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
     }
     if s.colortemp != old.colortemp || s.contrast != old.contrast || s.saturation != old.saturation || s.exposure != old.exposure || s.cal != old.cal {
         apply_colour(&s);
+    } else if brightness_dim(s.brightness) != brightness_dim(old.brightness) {
+        apply_calibration(s.cal, brightness_dim(s.brightness));
     }
     s
 }
@@ -225,10 +227,27 @@ fn disp_ioctl(req: libc::c_ulong, mut args: [libc::c_ulong; 4]) -> bool {
     unsafe { libc::ioctl(f.as_raw_fd(), req as _, args.as_mut_ptr()) >= 0 }
 }
 
-/// Brick backlight steps (0..=10 -> 1..=255); low steps are fine-grained because the eye is.
+/// Brightness steps 0..=10 as (backlight 1..=255, picture level).
+/// The panel's backlight still glows noticeably at its minimum, so the lowest steps keep
+/// the backlight at 1 and darken the picture itself through the display's colour table.
+const STEPS: [(i32, f64); 11] = [
+    (1, 0.10),
+    (1, 0.25),
+    (1, 0.55),
+    (1, 1.0),
+    (12, 1.0),
+    (28, 1.0),
+    (52, 1.0),
+    (88, 1.0),
+    (136, 1.0),
+    (192, 1.0),
+    (255, 1.0),
+];
 pub fn brightness_raw(level: i32) -> i32 {
-    const T: [i32; 11] = [1, 8, 16, 32, 48, 72, 96, 128, 160, 192, 255];
-    T[level.clamp(0, 10) as usize]
+    STEPS[level.clamp(0, 10) as usize].0
+}
+fn brightness_dim(level: i32) -> f64 {
+    STEPS[level.clamp(0, 10) as usize].1
 }
 
 /// 0 turns the backlight off (screen sleep) without touching the saved level.
@@ -251,12 +270,14 @@ fn apply_colour(s: &Settings) {
     put(&format!("{a}/enhance_contrast"), 50 + s.contrast.clamp(-4, 5) * 10);
     put(&format!("{a}/enhance_saturation"), 50 + s.saturation.clamp(-5, 5) * 10);
     put(&format!("{a}/enhance_bright"), 50 + s.exposure.clamp(-4, 5) * 10);
-    apply_calibration(s.cal);
+    apply_calibration(s.cal, brightness_dim(s.brightness));
 }
 
-/// Per-channel gain applied in linear light, loaded into the panel's gamma table.
-fn apply_calibration((on, r, g, b): (bool, i32, i32, i32)) {
-    if !on {
+/// Per-channel gain applied in linear light, loaded into the panel's gamma table;
+/// `dim` (0..1) darkens the whole picture for the lowest brightness steps.
+fn apply_calibration((on, r, g, b): (bool, i32, i32, i32), dim: f64) {
+    let (r, g, b) = if on { (r, g, b) } else { (100, 100, 100) };
+    if !on && dim >= 1.0 {
         disp_ioctl(DISP_LCD_GAMMA_DISABLE, [0; 4]);
         return;
     }
@@ -270,7 +291,8 @@ fn apply_calibration((on, r, g, b): (bool, i32, i32, i32)) {
             1.055 * c.powf(1.0 / 2.4) - 0.055
         }
     };
-    let ch = |lin: f64, gain: i32| -> u32 { (to_srgb(lin * gain.clamp(0, 200) as f64 / 100.0) * 255.0).round().clamp(0.0, 255.0) as u32 };
+    let dim = dim.clamp(0.02, 1.0);
+    let ch = |lin: f64, gain: i32| -> u32 { (to_srgb(lin * dim * gain.clamp(0, 200) as f64 / 100.0) * 255.0).round().clamp(0.0, 255.0) as u32 };
     let mut table = [0u32; 256];
     for (i, e) in table.iter_mut().enumerate() {
         let lin = to_lin(i as f64 / 255.0);
