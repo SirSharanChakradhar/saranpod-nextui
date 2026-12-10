@@ -137,6 +137,7 @@ pub struct Gfx {
     pub fonts: Fonts,
 }
 
+#[derive(Clone, Copy)]
 pub enum Align {
     Left,
     Center,
@@ -554,6 +555,35 @@ impl Gfx {
                 self.fill_path(pb, 0xff1c1c20);
                 self.circle(cx + s * 0.2, cy - s * 0.16, s * 0.07, 0xff1c1c20);
             }
+            "headphones" => {
+                let mut pb = PathBuilder::new();
+                let r = s * 0.36;
+                let n = 16;
+                for k in 0..=n {
+                    let a = std::f32::consts::PI + std::f32::consts::PI * k as f32 / n as f32;
+                    let (px, py) = (cx + r * a.cos(), cy + s * 0.04 + r * a.sin());
+                    if k == 0 { pb.move_to(px, py) } else { pb.line_to(px, py) }
+                }
+                self.stroke(pb, s * 0.09, c);
+                self.pill(cx - r - s * 0.07, cy, s * 0.2, s * 0.34, s * 0.07, c);
+                self.pill(cx + r - s * 0.13, cy, s * 0.2, s * 0.34, s * 0.07, c);
+            }
+            "bluetooth" => {
+                let mut pb = PathBuilder::new();
+                let (u, v) = (s * 0.2, s * 0.42);
+                pb.move_to(cx - u, cy - v * 0.5);
+                pb.line_to(cx + u, cy + v * 0.5);
+                pb.line_to(cx, cy + v);
+                pb.line_to(cx, cy - v);
+                pb.line_to(cx + u, cy - v * 0.5);
+                pb.line_to(cx - u, cy + v * 0.5);
+                self.stroke(pb, s * 0.09, c);
+            }
+            "usb" => {
+                self.pill(cx - s * 0.05, cy - s * 0.4, s * 0.1, s * 0.75, s * 0.05, c);
+                self.circle(cx, cy + s * 0.38, s * 0.1, c);
+                self.pill(cx - s * 0.3, cy - s * 0.1, s * 0.6, s * 0.09, s * 0.045, c);
+            }
             "info" => {
                 self.circle(cx, cy, s * 0.42, c);
                 self.pill(cx - s * 0.05, cy - s * 0.06, s * 0.1, s * 0.3, s * 0.05, 0xff1c1c20);
@@ -576,33 +606,61 @@ impl Gfx {
     }
 
     // ---- status: wifi + battery
+    /// iOS Wi-Fi: a pie wedge and two curved bands, filled. (cx, cy) = centre of the glyph.
     pub fn wifi(&mut self, cx: f32, cy: f32, on: bool, c: u32) {
-        let c = if on { c } else { (c & 0x00ffffff) | 0x55000000 };
-        for (i, r) in [6.0f32, 12.0, 18.0].iter().enumerate() {
+        let dim = (c & 0x00ffffff) | 0x55000000;
+        let col = if on { c } else { dim };
+        let ay = cy + 10.0; // apex
+        let (a0, a1) = (-2.36f32, -0.785f32);
+        let arc = |pb: &mut PathBuilder, r: f32, from: f32, to: f32| {
+            let n = 14;
+            for k in 0..=n {
+                let a = from + (to - from) * k as f32 / n as f32;
+                pb.line_to(cx + r * a.cos(), ay + r * a.sin());
+            }
+        };
+        // pie
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx, ay);
+        arc(&mut pb, 7.0, a0, a1);
+        pb.close();
+        self.fill_path(pb, col);
+        for (r0, r1) in [(10.0f32, 14.5f32), (17.5, 22.0)] {
             let mut pb = PathBuilder::new();
-            let a0 = -2.2f32;
-            let a1 = -0.94f32;
-            if i == 0 {
-                self.circle(cx, cy + 2.0, 3.2, c);
-                continue;
-            }
-            pb.move_to(cx + r * a0.cos(), cy + 4.0 + r * a0.sin());
-            let n = 8;
-            for k in 1..=n {
-                let a = a0 + (a1 - a0) * k as f32 / n as f32;
-                pb.line_to(cx + r * a.cos(), cy + 4.0 + r * a.sin());
-            }
-            self.stroke(pb, 3.2, c);
+            pb.move_to(cx + r1 * a0.cos(), ay + r1 * a0.sin());
+            arc(&mut pb, r1, a0, a1);
+            arc(&mut pb, r0, a1, a0);
+            pb.close();
+            self.fill_path(pb, col);
         }
     }
+
+    /// iOS battery with the percentage inside. x = left edge, cy = vertical centre.
     pub fn battery(&mut self, x: f32, cy: f32, pct: u32, charging: bool, c: u32) {
-        let (w, h) = (40.0, 19.0);
-        if let Some(p) = rrect(x, cy - h / 2.0, w, h, 5.5) {
-            self.px.stroke_path(&p, &paint((c & 0x00ffffff) | 0x80000000), &Stroke { width: 1.6, ..Default::default() }, Transform::identity(), None);
+        let (w, h) = (50.0f32, 24.0f32);
+        let y = cy - h / 2.0;
+        self.pill(x, y, w, h, 7.5, (c & 0x00ffffff) | 0x59000000);
+        let fill = if charging { 0xff34c759 } else if pct <= 20 { 0xffff3b30 } else { c };
+        let fw = (w * pct.min(100) as f32 / 100.0).max(8.0);
+        if let Some(p) = rrect(x, y, w, h, 7.5) {
+            // clip the level to the battery shape
+            let mut mask = Mask::new(self.px.width(), self.px.height()).unwrap();
+            mask.fill_path(&p, FillRule::Winding, true, Transform::identity());
+            if let Some(r) = Rect::from_xywh(x, y, fw, h) {
+                self.px.fill_rect(r, &paint(fill), Transform::identity(), Some(&mask));
+            }
         }
-        self.pill(x + w + 2.0, cy - 3.5, 3.0, 7.0, 1.5, (c & 0x00ffffff) | 0x80000000);
-        let fillc = if charging { 0xff34c759 } else if pct <= 20 { 0xffff3b30 } else { c };
-        self.pill(x + 3.0, cy - h / 2.0 + 3.0, (w - 6.0) * pct.min(100) as f32 / 100.0, h - 6.0, 3.0, fillc);
+        self.pill(x + w + 2.5, cy - 4.5, 3.5, 9.0, 1.75, (c & 0x00ffffff) | 0x66000000);
+        let t = pct.min(100).to_string();
+        let dark = charging || pct > 40;
+        let tc = if dark { 0xff000000 } else { c };
+        let tw = self.fonts.width(F::Bold, 17.0, &t);
+        let bolt = if charging { 9.0 } else { 0.0 };
+        let tx = x + w / 2.0 - (tw + bolt) / 2.0;
+        self.text(F::Bold, 17.0, &t, tx, cy + 6.0, tc, Align::Left);
+        if charging {
+            self.glyph("bolt", tx + tw + 5.0, cy, 13.0, tc);
+        }
     }
 }
 

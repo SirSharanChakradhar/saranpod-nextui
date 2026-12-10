@@ -254,19 +254,35 @@ fn apps() -> Vec<(String, String)> {
 
 /// App Library categories: Tool paks are sorted into these by name; the rest go in "Other".
 const CATS: [(&str, &[&str]); 6] = [
-    ("Music & Media", &["ClassicPod", "Music Player", "Navidrome", "Plex Music", "UIPod", "Media Player", "Gallery", "Immich Sync", "Moonlight", "Kodi"]),
     ("Games", &["Game Tracker", "Brick Controller", "PortMaster", "RetroArch", "PPSSPP"]),
+    ("Music & Media", &["ClassicPod", "Music Player", "Navidrome", "Plex Music", "UIPod", "Media Player", "Gallery", "Immich Sync", "Moonlight", "Kodi"]),
     ("Customise", &["Aesthetics", "Bootlogo", "Fontleroy", "LED'oh!", "LedControl", "Shaper", "Remove Loading"]),
     ("Utilities", &["Files", "Clock", "Battery", "Tuner", "Input", "Speed", "Swap", "MeshClient"]),
     ("Developer", &["Developer", "NativeSSH", "SSH Server", "Remote Terminal", "Terminal"]),
     ("System", &["Settings", "Pak Store", "Updater"]),
 ];
 
-type AppEntry = (String, String); // (name, launch.sh)
+type AppEntry = (String, String); // (name, launch.sh) — or (console name, "sys:<Roms folder>")
+
+/// Short console names for the Games grid.
+fn console_name(folder: &str) -> String {
+    match tag(folder).as_deref() {
+        Some("GB") => "Game Boy".into(),
+        Some("GBC") => "Game Boy Color".into(),
+        Some("GBA") => "Game Boy Advance".into(),
+        Some("FC") => "NES".into(),
+        Some("SFC") => "SNES".into(),
+        Some("MD") => "Mega Drive".into(),
+        Some("PS") => "PlayStation".into(),
+        _ => folder.split(" (").next().unwrap_or(folder).to_string(),
+    }
+}
 
 fn library() -> Vec<(String, Vec<AppEntry>)> {
     let all = apps();
     let mut out: Vec<(String, Vec<AppEntry>)> = CATS.iter().map(|(c, _)| (c.to_string(), vec![])).collect();
+    // Games: the consoles first (from Roms/), then game-related apps
+    out[0].1.extend(systems().into_iter().map(|(f, _)| (console_name(&f), format!("sys:{f}"))));
     let mut other = vec![];
     for a in all {
         match CATS.iter().position(|(_, names)| names.contains(&a.0.as_str())) {
@@ -514,7 +530,20 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 
 /// App icon (Cuscon / theme / letter tile) of size `s` with its top-left at (x, y).
 fn draw_app_icon(g: &mut Gfx, app: &mut App, kind: &str, name: &str, x: f32, y: f32, s: f32) {
-    let img = if kind == "ui" { cus(app, "ui", name) } else { app_icon(app, name) };
+    if kind == "sys" {
+        // console art from the NextUI theme, fitted (it isn't square)
+        if let Some(img) = app.theme.icon(&format!("{SD}/Roms"), name) {
+            let k = (s / img.width() as f32).min(s / img.height() as f32);
+            let (iw, ih) = (img.width() as f32 * k, img.height() as f32 * k);
+            g.image(&img, x + (s - iw) / 2.0, y + (s - ih) / 2.0, iw, ih, 0.0, 1.0);
+            return;
+        }
+    }
+    let img = match kind {
+        "ui" => cus(app, "ui", name),
+        "sys" => cus(app, "sys", &tag(name).unwrap_or_default()),
+        _ => app_icon(app, name),
+    };
     match img {
         Some(img) => g.image(&img, x, y, s, s, 0.0, 1.0),
         None => {
@@ -562,10 +591,12 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         }
     }
 
-    // ---- music widget (medium, horizontal)
+    // ---- music widget: fills the column when no widgets are pinned
+    let pinned: Vec<String> = app.cfg.home.iter().take(2).cloned().collect();
     let (ux, uy) = (mx + mw + 20.0, my);
     let uw = W as f32 - 32.0 - ux;
-    let uh = 320.0;
+    let uh = if pinned.is_empty() { mh } else { 320.0 };
+    let xl = uh > 400.0;
     if app.zone == Zone::Music {
         g.focus(ux, uy, uw, uh, 40.0);
     }
@@ -578,10 +609,27 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         None => g.glass(ux, uy, uw, uh, 40.0),
     }
     let st = app.music.clone();
+    let (route_kind, route_name) = app.sys.audio_out();
     match st.song.clone() {
         Some(sg) => {
-            let cs = 176.0;
-            let (ax, ay) = (ux + 26.0, uy + 26.0);
+            let (tx, tw, ty, align, cs, ax, ay);
+            if xl {
+                cs = 250.0;
+                ax = ux + (uw - cs) / 2.0;
+                ay = uy + 34.0;
+                tx = ux + uw / 2.0;
+                tw = uw - 56.0;
+                ty = ay + cs + 26.0;
+                align = Align::Center;
+            } else {
+                cs = 176.0;
+                ax = ux + 26.0;
+                ay = uy + 26.0;
+                tx = ax + cs + 22.0;
+                tw = ux + uw - 24.0 - tx;
+                ty = ay;
+                align = Align::Left;
+            }
             g.shadow(ax, ay, cs, cs, 20.0, 1.5);
             match app.art.clone() {
                 Some(img) => g.image(&img, ax, ay, cs, cs, 20.0, 1.0),
@@ -590,24 +638,24 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                     g.note(ax + cs / 2.0, ay + cs / 2.0, 70.0, 0x80ffffff);
                 }
             }
-            let tx = ax + cs + 22.0;
-            let tw = ux + uw - 24.0 - tx;
-            g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, tx, ay + 22.0, accent, Align::Left);
+            if !xl {
+                g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, tx, ty + 22.0, accent, Align::Left);
+            }
             let t = g.fit(F::Bold, 30.0, &sg.title, tw);
-            g.text(F::Bold, 30.0, &t, tx, ay + 68.0, 0xffffffff, Align::Left);
+            g.text(F::Bold, 30.0, &t, tx, ty + if xl { 24.0 } else { 68.0 }, 0xffffffff, align);
             let a = g.fit(F::Semi, 24.0, &sg.artist, tw);
-            g.text(F::Semi, 24.0, &a, tx, ay + 102.0, 0xb3ffffff, Align::Left);
-            if !sg.album.is_empty() && sg.album != sg.title {
+            g.text(F::Semi, 24.0, &a, tx, ty + if xl { 58.0 } else { 102.0 }, 0xb3ffffff, align);
+            if !xl && !sg.album.is_empty() && sg.album != sg.title {
                 let al = g.fit(F::Med, 21.0, &sg.album, tw);
-                g.text(F::Med, 21.0, &al, tx, ay + 134.0, 0x80ffffff, Align::Left);
+                g.text(F::Med, 21.0, &al, tx, ty + 134.0, 0x80ffffff, Align::Left);
             }
             let dur = st.duration.max(1.0);
-            let (px, pw, py) = (ux + 26.0, uw - 52.0, uy + uh - 98.0);
+            let (px, pw, py) = (ux + 26.0, uw - 52.0, uy + uh - if xl { 150.0 } else { 98.0 });
             g.pill(px, py, pw, 7.0, 3.5, 0x33ffffff);
             g.pill(px, py, (pw * st.position.min(dur) / dur).max(7.0), 7.0, 3.5, 0xe6ffffff);
             g.text(F::Med, 19.0, &mmss(st.position), px, py + 30.0, 0x99ffffff, Align::Left);
             g.text(F::Med, 19.0, &format!("-{}", mmss(dur - st.position)), px + pw, py + 30.0, 0x99ffffff, Align::Right);
-            let cy = uy + uh - 40.0;
+            let cy = uy + uh - if xl { 82.0 } else { 40.0 };
             let c = ux + uw / 2.0;
             // big cream play button + frosted round skip buttons
             g.circle(c - 100.0, cy, 28.0, 0x33ffffff);
@@ -620,27 +668,30 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
             g.circle(c + 100.0, cy, 28.0, 0x33ffffff);
             g.skip(c + 100.0, cy, 26.0, 0xffffffff, true);
+            // where it's playing (speaker / headphones / Bluetooth device)
+            let ry = if xl { uy + uh - 28.0 } else { py - 14.0 };
+            let rx = if xl { c } else { ux + uw - 26.0 };
+            let rw = g.fonts.width(F::Semi, 18.0, &route_name) + 26.0;
+            let gx = if xl { rx - rw / 2.0 + 9.0 } else { rx - rw + 9.0 };
+            g.glyph(route_kind, gx, ry - 6.0, 18.0, 0xb3ffffff);
+            g.text(F::Semi, 18.0, &route_name, gx + 17.0, ry, 0xb3ffffff, Align::Left);
         }
         None => {
-            g.note(ux + uw / 2.0, uy + 110.0, 100.0, 0x66ffffff);
-            g.text(F::Bold, 32.0, "Not Playing", ux + uw / 2.0, uy + 222.0, 0xffffffff, Align::Center);
-            g.text(F::Med, 23.0, "Press A to open Music", ux + uw / 2.0, uy + 258.0, 0x99ffffff, Align::Center);
+            let mid = uy + uh / 2.0;
+            g.note(ux + uw / 2.0, mid - 50.0, 100.0, 0x66ffffff);
+            g.text(F::Bold, 32.0, "Not Playing", ux + uw / 2.0, mid + 62.0, 0xffffffff, Align::Center);
+            g.text(F::Med, 23.0, "Press A to open Music", ux + uw / 2.0, mid + 98.0, 0x99ffffff, Align::Center);
         }
     }
 
-    // ---- small widgets (chosen on the Widgets page)
-    let sy = uy + uh + 20.0;
-    let sh = my + mh - sy;
-    let sw = (uw - 20.0) / 2.0;
-    for k in 0..2 {
-        let x = ux + k as f32 * (sw + 20.0);
-        match app.cfg.home.get(k).cloned() {
-            Some(w) => draw_widget(g, app, &w, x, sy, sw, sh),
-            None => {
-                g.glass(x, sy, sw, sh, 36.0);
-                g.text(F::Semi, 21.0, "Add a widget", x + sw / 2.0, sy + sh / 2.0, 0x99ffffff, Align::Center);
-                g.text(F::Med, 18.0, "◀ on Home", x + sw / 2.0, sy + sh / 2.0 + 28.0, 0x66ffffff, Align::Center);
-            }
+    // ---- pinned widgets (chosen on the Widgets page); none pinned = no boxes
+    if !pinned.is_empty() {
+        let sy = uy + uh + 20.0;
+        let sh = my + mh - sy;
+        let n = pinned.len() as f32;
+        let sw = (uw - 20.0 * (n - 1.0)) / n;
+        for (k, w) in pinned.iter().enumerate() {
+            draw_widget(g, app, w, ux + k as f32 * (sw + 20.0), sy, sw, sh);
         }
     }
     page_dots(g, 1);
@@ -768,10 +819,13 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 }
                 g.glass(x, y, tw, tw, 40.0);
                 let (isz, pad) = (78.0f32, 18.0f32);
-                for (k, (an, _)) in list.iter().take(4).enumerate() {
+                for (k, (an, cmd)) in list.iter().take(4).enumerate() {
                     let ix = x + pad + (k % 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
                     let iy = y + pad + (k / 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
-                    draw_app_icon(g, app, "app", an, ix, iy, isz);
+                    match cmd.strip_prefix("sys:") {
+                        Some(f) => draw_app_icon(g, app, "sys", f, ix, iy, isz),
+                        None => draw_app_icon(g, app, "app", an, ix, iy, isz),
+                    }
                 }
                 let label = g.fit(F::Semi, 24.0, name, tw + 30.0);
                 g.text(F::Semi, 24.0, &label, x + tw / 2.0, y + tw + 34.0, if on { 0xffffffff } else { 0xccffffff }, Align::Center);
@@ -784,7 +838,7 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
             let cw = (W as f32 - 64.0) / GRID_COLS as f32;
             let (isz, rowh) = (112.0f32, 178.0f32);
             let first_row = (ai / GRID_COLS).saturating_sub(2);
-            for (i, (an, _)) in list.iter().enumerate() {
+            for (i, (an, cmd)) in list.iter().enumerate() {
                 let (r, c) = (i / GRID_COLS, i % GRID_COLS);
                 if r < first_row || r > first_row + 2 {
                     continue;
@@ -794,7 +848,10 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 if i == ai {
                     g.pill(cx - cw / 2.0 + 8.0, y - 10.0, cw - 16.0, rowh - 6.0, 30.0, 0x33ffffff);
                 }
-                draw_app_icon(g, app, "app", an, cx - isz / 2.0, y, isz);
+                match cmd.strip_prefix("sys:") {
+                    Some(f) => draw_app_icon(g, app, "sys", f, cx - isz / 2.0, y, isz),
+                    None => draw_app_icon(g, app, "app", an, cx - isz / 2.0, y, isz),
+                }
                 let l = g.fit(F::Semi, 22.0, an, cw - 20.0);
                 g.text(F::Semi, 22.0, &l, cx, y + isz + 34.0, 0xffffffff, Align::Center);
             }
@@ -968,14 +1025,17 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     let tw = (w - 80.0) / 2.0;
     let wifi = app.sys.wifi();
     let (pct, chg) = app.sys.battery();
-    let tiles = [(if wifi { "Wi-Fi on" } else { "Wi-Fi off" }, "wifi", wifi, String::from("Change in NextUI menu")), (if chg { "Charging" } else { "Battery" }, "bolt", chg, format!("{pct}%"))];
+    let (rk, rn) = app.sys.audio_out();
+    let _ = (pct, chg);
+    let tiles = [(if wifi { "Wi-Fi on".to_string() } else { "Wi-Fi off".to_string() }, "wifi", wifi, String::from("Change in NextUI menu")), (rn, rk, rk != "speaker", String::from("Audio output"))];
     for (i, (label, glyph, onv, sub)) in tiles.iter().enumerate() {
         let tx = x + 30.0 + i as f32 * (tw + 20.0);
         g.pill(tx, ty, tw, 100.0, 50.0, 0x1fffffff);
-        let on_col = if i == 0 { 0xff0a84ff } else { 0xff34c759 };
+        let on_col = 0xff0a84ff;
         g.circle(tx + 54.0, ty + 50.0, 32.0, if *onv { on_col } else { 0x33ffffff });
         g.glyph(glyph, tx + 54.0, ty + 50.0, 30.0, 0xffffffff);
-        g.text(F::Semi, 25.0, label, tx + 100.0, ty + 45.0, 0xffffffff, Align::Left);
+        let label = g.fit(F::Semi, 25.0, label, tw - 120.0);
+        g.text(F::Semi, 25.0, &label, tx + 100.0, ty + 45.0, 0xffffffff, Align::Left);
         g.text(F::Med, 19.0, sub, tx + 100.0, ty + 72.0, 0x99ffffff, Align::Left);
     }
     let by = y + 460.0;
@@ -1129,8 +1189,8 @@ fn main() {
                         }
                         continue;
                     }
-                    // App Library
-                    if let Some(lib) = app.lib.as_mut() {
+                    // App Library (unless a game list opened from it is showing)
+                    if let Some(lib) = app.lib.as_mut().filter(|_| app.stack.is_empty()) {
                         match button_idx {
                             B_A => match lib.open {
                                 None => {
@@ -1139,8 +1199,15 @@ fn main() {
                                     }
                                 }
                                 Some((c, a)) => {
-                                    if let Some((name, _)) = lib.cats[c].1.get(a).cloned() {
-                                        app.launch_pak(&name);
+                                    if let Some((name, cmd)) = lib.cats[c].1.get(a).cloned() {
+                                        match cmd.strip_prefix("sys:") {
+                                            Some(f) => {
+                                                let items: Vec<Item> = roms(f).into_iter().map(Item::Rom).collect();
+                                                let folder = format!("{SD}/Roms/{f}");
+                                                app.push(&name, "‹ Games", items, Some(folder), false);
+                                            }
+                                            None => app.launch_pak(&name),
+                                        }
                                     }
                                 }
                             },
@@ -1202,6 +1269,7 @@ fn main() {
                         }
                         B_MENU => {
                             app.stack.clear();
+                            app.lib = None;
                             app.zone = Zone::Menu;
                         }
                         _ => {}
@@ -1273,7 +1341,7 @@ fn main() {
                         app.widgets = Some(ns);
                         continue;
                     }
-                    if let Some(lib) = app.lib.as_mut() {
+                    if let Some(lib) = app.lib.as_mut().filter(|_| app.stack.is_empty()) {
                         if lib.open.is_none() && dx < 0 && lib.sel % LIB_COLS == 0 {
                             app.lib = None; // ← Home
                             app.zone = Zone::Music;
@@ -1425,7 +1493,7 @@ fn main() {
         last_draw = Instant::now();
         if let Some(sel) = app.widgets {
             draw_widgets_page(&mut g, &mut app, sel);
-        } else if app.lib.is_some() {
+        } else if app.lib.is_some() && app.stack.is_empty() {
             draw_library(&mut g, &mut app);
         } else if app.stack.is_empty() {
             draw_home(&mut g, &mut app);

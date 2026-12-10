@@ -362,9 +362,15 @@ fn draw_now(g: &mut Gfx, app: &mut App) {
     g.pill(vl, vy - 3.5, vr - vl, 7.0, 3.5, 0x40ffffff);
     g.pill(vl, vy - 3.5, (vr - vl) * vol, 7.0, 3.5, 0xe6ffffff);
 
+    // where it's playing: Brick speaker, headphones or a Bluetooth device
+    let (rk, rn) = app.sys.audio_out();
+    let rc = if rk == "speaker" { 0x99ffffff } else { 0xff0a84ff };
+    g.glyph(rk, x + 12.0, vy + 40.0, 20.0, rc);
+    g.text(F::Semi, 19.0, &rn, x + 32.0, vy + 47.0, rc, Align::Left);
+
     if let Some(nx) = &st.next {
         let s = g.fit(F::Med, 19.0, &format!("Up next: {} — {}", nx.title, nx.artist), w);
-        g.text(F::Med, 19.0, &s, x, 660.0, 0x80ffffff, Align::Left);
+        g.text(F::Med, 19.0, &s, x, 672.0, 0x80ffffff, Align::Left);
     }
     g.text(F::Med, 17.0, &format!("{} of {}", st.index + 1, st.count), acx, 698.0, 0x80ffffff, Align::Center);
 }

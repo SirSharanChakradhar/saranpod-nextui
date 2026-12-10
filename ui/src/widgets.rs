@@ -97,13 +97,12 @@ impl ListState {
 }
 
 pub fn status(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32) {
-    g.text(F::Semi, 28.0, &crate::clock(), x0, 54.0, FG, Align::Left);
+    // iOS status bar: semibold time on the left; Wi-Fi + battery (with % inside) on the right
+    g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left);
     let (pct, chg) = sys.battery();
-    g.battery(x1 - 44.0, 44.0, pct, chg, FG);
-    let ps = format!("{pct}%");
-    g.text(F::Semi, 22.0, &ps, x1 - 52.0, 53.0, FG, Align::Right);
-    let pw = g.fonts.width(F::Semi, 19.0, &ps);
-    g.wifi(x1 - 52.0 - pw - 26.0, 44.0, sys.wifi(), FG);
+    let bx = x1 - 56.0;
+    g.battery(bx, 44.0, pct, chg, FG);
+    g.wifi(bx - 30.0, 44.0, sys.wifi(), FG);
 }
 
 /// Big title + red breadcrumb, with an optional small cover.

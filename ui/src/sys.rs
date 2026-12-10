@@ -3,6 +3,7 @@ use libloading::{Library, Symbol};
 
 pub struct Sys {
     lib: Option<Library>,
+    bt: std::cell::RefCell<(Option<std::time::Instant>, String)>,
 }
 
 fn read_int(p: &str) -> Option<i32> {
@@ -20,7 +21,7 @@ impl Sys {
             }
         }
         crate::log(&format!("libmsettings: {}", lib.is_some()));
-        let s = Sys { lib };
+        let s = Sys { lib, bt: Default::default() };
         // re-apply NextUI's volume so our ALSA stream uses the user's level
         s.set_volume(s.volume());
         s
@@ -58,6 +59,33 @@ impl Sys {
             self.set(b"SetRawBrightness\0", 0);
         }
     }
+    /// Where sound is going: (kind, name). kind: "speaker" | "headphones" | "bluetooth" | "usb".
+    pub fn audio_out(&self) -> (&'static str, String) {
+        // NextUI msettings: GetAudioSink 0 = device, 1 = Bluetooth, 2 = USB DAC; GetJack = headphones in
+        match self.get(b"GetAudioSink\0").unwrap_or(0) {
+            1 => ("bluetooth", self.bt_name()),
+            2 => ("usb", "USB Audio".into()),
+            _ if self.get(b"GetJack\0").unwrap_or(0) == 1 => ("headphones", "Headphones".into()),
+            _ => ("speaker", "Brick Speaker".into()),
+        }
+    }
+
+    /// Name of the connected Bluetooth audio device (cached for 10 s).
+    fn bt_name(&self) -> String {
+        let mut c = self.bt.borrow_mut();
+        if c.0.map(|t| t.elapsed().as_secs() < 10).unwrap_or(false) {
+            return c.1.clone();
+        }
+        let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        // "> ACL 41:42:43:44:45:46 handle 1 state 1 lm MASTER"
+        let mac = run("hcitool", &["con"]).split_whitespace().find(|w| w.len() == 17 && w.matches(':').count() == 5).map(String::from);
+        let name = mac
+            .and_then(|m| run("bluetoothctl", &["info", &m]).lines().find_map(|l| l.trim().strip_prefix("Name: ").map(String::from)))
+            .unwrap_or_else(|| "Bluetooth".into());
+        *c = (Some(std::time::Instant::now()), name.clone());
+        name
+    }
+
     /// NextUI brightness 0..10
     pub fn brightness(&self) -> i32 {
         self.get(b"GetBrightness\0").unwrap_or(5)
