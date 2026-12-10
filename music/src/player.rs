@@ -28,6 +28,7 @@ pub struct Shared {
     pub played: AtomicU64, // stereo frames played of the current track
     pub status: Mutex<Status>,
     pub vu: AtomicU64,     // recent peak level, for a little meter
+    pub repeat: std::sync::atomic::AtomicU8, // 0 off, 1 all, 2 one
 }
 
 pub enum Cmd {
@@ -50,6 +51,7 @@ impl Player {
             played: AtomicU64::new(0),
             status: Mutex::new(Status::default()),
             vu: AtomicU64::new(0),
+            repeat: std::sync::atomic::AtomicU8::new(0),
         });
         let (tx, rx) = channel();
         let s2 = sh.clone();
@@ -217,11 +219,18 @@ fn run(srv: Server, sh: Arc<Shared>, rx: Receiver<Cmd>) {
         }
         loop {
             let len = sh.status.lock().unwrap().queue.len();
+            if idx >= len && sh.repeat.load(Relaxed) == 1 && len > 0 {
+                idx = 0; // repeat all: back to the top
+            }
             if idx >= len {
                 break;
             }
             match play_one(&srv, &sh, &rx, idx) {
-                Flow::Ended => idx += 1,
+                Flow::Ended => {
+                    if sh.repeat.load(Relaxed) != 2 {
+                        idx += 1;
+                    }
+                }
                 Flow::Jump(i) => idx = i,
                 Flow::NewQueue(q, i) => {
                     pending = Some(Cmd::Play(q, i));

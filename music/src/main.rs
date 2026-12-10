@@ -91,6 +91,7 @@ struct App {
     state: State,
     quit: bool,
     np_style: usize,
+    npui: saranpod_ui::nowplaying::NpUi,
 }
 
 fn music_home() -> Page {
@@ -301,7 +302,7 @@ fn draw_now(g: &mut Gfx, app: &mut App) {
         None => String::new(),
     };
     let np = saranpod_ui::nowplaying::Np { st: &st, art: app.art.as_ref(), bg: app.backdrop.as_ref(), accent: app.theme.accent, badge };
-    saranpod_ui::nowplaying::draw(g, &app.sys, app.np_style, &np);
+    app.npui.draw(g, &app.sys, app.np_style, &np);
 }
 
 // ---------------------------------------------------------------- main
@@ -371,6 +372,7 @@ fn main() {
         state: State::default(),
         quit: false,
         np_style: saranpod_ui::nowplaying::load().0,
+        npui: saranpod_ui::nowplaying::NpUi::new(),
     };
 
     let mut events = sdl.event_pump().unwrap();
@@ -396,11 +398,31 @@ fn main() {
                 }
                 Event::JoyButtonDown { button_idx, .. } if screen_on && claude.as_mut().map(|w| w.button(button_idx)).unwrap_or(false) => {}
                 Event::JoyHatMotion { .. } if screen_on && claude.as_ref().and_then(|w| w.alert()).is_some() => {}
+                Event::JoyButtonDown { button_idx, .. } if screen_on && app.now => {
+                    use saranpod_ui::nowplaying::Out;
+                    let st = app.state.clone();
+                    match app.npui.button(button_idx, &app.sys, &st) {
+                        Out::Back => {
+                            app.npui.reset();
+                            app.now = false;
+                        }
+                        Out::Route => {
+                            let (_, n) = app.sys.audio_out();
+                            app.toast(&format!("Playing on {n} · volume {}", app.sys.volume()));
+                        }
+                        Out::NextStyle => {
+                            let (np, w) = saranpod_ui::nowplaying::load();
+                            app.np_style = (np + 1) % saranpod_ui::nowplaying::STYLES.len();
+                            saranpod_ui::nowplaying::save(app.np_style, w);
+                            let name = saranpod_ui::nowplaying::STYLES[app.np_style];
+                            app.toast(&format!("Style: {name}"));
+                        }
+                        Out::Used => {}
+                    }
+                }
                 Event::JoyButtonDown { button_idx, .. } if screen_on => match button_idx {
                     B_A => {
-                        if app.now {
-                            ipc::send("toggle");
-                        } else {
+                        {
                             app.activate();
                         }
                     }
@@ -462,11 +484,9 @@ fn main() {
                         _ => 0,
                     };
                     if app.now {
-                        if dx != 0 {
-                            ipc::request(&json!({"cmd": "seek_by", "d": dx as f32 * 10.0}));
-                        }
-                        if dy != 0 {
-                            app.sys.set_volume(app.sys.volume() - dy);
+                        if dx != 0 || dy != 0 {
+                            let st = app.state.clone();
+                            app.npui.hat(dx, dy, &app.sys, &st);
                         }
                         held = None;
                     } else {
@@ -574,7 +594,7 @@ fn main() {
             continue;
         }
         let animating = !app.now && app.stack.last().map(|p| p.st.animating(p.rows.len())).unwrap_or(false);
-        let toast_live = app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
+        let toast_live = (app.now && app.npui.busy()) || app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
         if !toast_live {
             app.toast = None;
         }

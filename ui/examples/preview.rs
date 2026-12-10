@@ -15,7 +15,7 @@ fn main() {
     };
     for style in 0..saranpod_ui::nowplaying::STYLES.len() {
         let np = saranpod_ui::nowplaying::Np { st: &st, art: Some(&art), bg: Some(&bg), accent: gfx::RED, badge: "Lossless".into() };
-        saranpod_ui::nowplaying::draw(&mut g, &sys, style, &np);
+        let _ = saranpod_ui::nowplaying::draw(&mut g, &sys, style, &np);
         save(&g, &format!("{out}/np{style}.png"));
     }
     g.blit(&bg);

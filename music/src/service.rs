@@ -90,6 +90,27 @@ pub fn run(srv: Server) {
                         std::thread::spawn(move || srv.star(&id, on));
                     }
                 }
+                "repeat" => {
+                    let r = (player.sh.repeat.load(Relaxed) + 1) % 3;
+                    player.sh.repeat.store(r, Relaxed);
+                }
+                "jump" => {
+                    let i = req["index"].as_u64().unwrap_or(0) as usize;
+                    let q = player.sh.status.lock().unwrap().queue.clone();
+                    if i < q.len() {
+                        player.send(Cmd::Play(q, i));
+                    }
+                }
+                "lyrics" => {
+                    // answered from a thread: the server can be slow
+                    let id = req["id"].as_str().unwrap_or("").to_string();
+                    let (artist, title) = (req["artist"].as_str().unwrap_or("").to_string(), req["title"].as_str().unwrap_or("").to_string());
+                    let srv = srv.clone();
+                    std::thread::spawn(move || {
+                        let _ = rtx.send(srv.lyrics(&id, &artist, &title));
+                    });
+                    continue;
+                }
                 "queue" => {
                     let st = player.sh.status.lock().unwrap();
                     let _ = rtx.send(json!({"index": st.index, "songs": st.queue.iter().map(|s| s.to_json()).collect::<Vec<_>>()}));
@@ -162,6 +183,7 @@ fn status(p: &Player) -> Value {
         "duration": st.duration, "loaded": st.loaded, "buffering": st.buffering,
         "error": st.error, "serial": st.track_serial,
         "level": p.sh.vu.load(Relaxed) as f64 / 32768.0,
+        "repeat": p.sh.repeat.load(Relaxed),
     })
 }
 

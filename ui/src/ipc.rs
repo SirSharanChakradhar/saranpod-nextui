@@ -56,6 +56,7 @@ pub struct State {
     pub serial: u64,
     pub level: f32, // 0..1 recent peak, for meters
     pub art: String, // cover image file (in /tmp) of the current song
+    pub repeat: u8,  // 0 off, 1 all, 2 one
 }
 
 impl State {
@@ -74,6 +75,7 @@ impl State {
             error: v["error"].as_str().map(String::from),
             serial: v["serial"].as_u64().unwrap_or(0),
             level: v["level"].as_f64().unwrap_or(0.0) as f32,
+            repeat: v["repeat"].as_u64().unwrap_or(0) as u8,
             art: v["art"].as_str().unwrap_or_default().to_string(),
         }
     }
@@ -81,8 +83,13 @@ impl State {
 
 /// Send one request and read one reply (None if the service isn't running).
 pub fn request(req: &Value) -> Option<Value> {
+    request_wait(req, 800)
+}
+
+/// Like `request`, waiting up to `ms` for the answer (lyrics come from the server).
+pub fn request_wait(req: &Value, ms: u64) -> Option<Value> {
     let mut s = UnixStream::connect(SOCK).ok()?;
-    s.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(ms))).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(800))).ok()?;
     let mut line = req.to_string();
     line.push('\n');

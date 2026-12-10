@@ -496,6 +496,7 @@ struct App {
     sleep_req: bool,
     now: bool,          // the theme's own Now Playing screen
     np_style: usize,    // Now Playing style (shared with SaranPod Music)
+    npui: saranpod_ui::nowplaying::NpUi,
     widget_style: usize, // Home music widget style
     toast: Option<(String, Instant)>,
     quit: bool,
@@ -1691,6 +1692,7 @@ fn main() {
         wscroll: 0,
         now: false,
         np_style: saranpod_ui::nowplaying::load().0,
+        npui: saranpod_ui::nowplaying::NpUi::new(),
         widget_style: saranpod_ui::nowplaying::load().1,
         toast: None,
         quit: false,
@@ -1797,31 +1799,21 @@ fn main() {
                     }
                     // Now Playing
                     if app.now {
-                        match button_idx {
-                            B_B | B_MENU => app.now = false,
-                            B_A | B_START => {
-                                ipc::send("toggle");
+                        use saranpod_ui::nowplaying::Out;
+                        let st = app.music.clone();
+                        match app.npui.button(button_idx, &app.sys, &st) {
+                            Out::Back => {
+                                app.npui.reset();
+                                app.now = false;
                             }
-                            B_L1 => {
-                                ipc::send("prev");
-                            }
-                            B_R1 => {
-                                ipc::send("next");
-                            }
-                            B_Y => {
-                                ipc::send("star");
-                            }
-                            B_X => {
-                                ipc::send("shuffle_rest");
-                                app.toast("Up Next shuffled");
-                            }
-                            B_SELECT => {
+                            Out::Route => app.cc = Some(0), // Control Centre: volume, output, Bluetooth
+                            Out::NextStyle => {
                                 app.np_style = (app.np_style + 1) % saranpod_ui::nowplaying::STYLES.len();
                                 saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
                                 let n = saranpod_ui::nowplaying::STYLES[app.np_style];
                                 app.toast(&format!("Style: {n}"));
                             }
-                            _ => {}
+                            Out::Used => {}
                         }
                         continue;
                     }
@@ -2007,12 +1999,8 @@ fn main() {
                         continue;
                     }
                     if app.now {
-                        if dx != 0 {
-                            ipc::request(&serde_json::json!({"cmd": "seek_by", "d": dx as f32 * 10.0}));
-                        }
-                        if dy != 0 {
-                            app.sys.set_volume(app.sys.volume() - dy);
-                        }
+                        let st = app.music.clone();
+                        app.npui.hat(dx, dy, &app.sys, &st);
                         continue;
                     }
                     if let Some(sel) = app.widgets {
@@ -2154,7 +2142,7 @@ fn main() {
             continue;
         }
         let animating = app.lib.is_none() && app.stack.last().map(|s| s.st.animating(s.items.len())).unwrap_or(false);
-        let toast_live = app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
+        let toast_live = (app.now && app.npui.busy()) || app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
         if !toast_live {
             app.toast = None;
         }
@@ -2170,9 +2158,14 @@ fn main() {
         last_draw = Instant::now();
         if app.now {
             let st = app.music.clone();
-            let badge = st.song.as_ref().map(|s| s.suffix.to_uppercase()).unwrap_or_default();
+            let badge = match &st.song {
+                _ if st.buffering => "Buffering…".to_string(),
+                Some(s) if matches!(s.suffix.as_str(), "flac" | "alac" | "wav") => "Lossless".to_string(),
+                Some(s) => s.suffix.to_uppercase(),
+                None => String::new(),
+            };
             let np = saranpod_ui::nowplaying::Np { st: &st, art: app.art.as_ref(), bg: app.art_bg.as_ref(), accent: app.theme.accent, badge };
-            saranpod_ui::nowplaying::draw(&mut g, &app.sys, app.np_style, &np);
+            app.npui.draw(&mut g, &app.sys, app.np_style, &np);
             if st.song.is_none() {
                 app.now = false;
             }

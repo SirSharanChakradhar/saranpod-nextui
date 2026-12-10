@@ -219,6 +219,27 @@ impl Server {
         Ok(Self::songs(&v["randomSongs"]["song"]))
     }
 
+    /// Lyrics: {"synced": bool, "lines": [[ms, "text"], ...]}. OpenSubsonic first, then classic getLyrics.
+    pub fn lyrics(&self, id: &str, artist: &str, title: &str) -> Value {
+        if let Ok(v) = self.call("getLyricsBySongId", &format!("&id={}", enc(id))) {
+            let list = v["lyricsList"]["structuredLyrics"].as_array().cloned().unwrap_or_default();
+            let best = list.iter().find(|l| l["synced"].as_bool() == Some(true)).or(list.first());
+            if let Some(l) = best {
+                let lines: Vec<Value> = l["line"].as_array().map(|a| a.iter().map(|x| serde_json::json!([x["start"].as_i64().unwrap_or(-1), x["value"].as_str().unwrap_or("")])).collect()).unwrap_or_default();
+                if !lines.is_empty() {
+                    return serde_json::json!({"synced": l["synced"].as_bool().unwrap_or(false), "lines": lines});
+                }
+            }
+        }
+        if let Ok(v) = self.call("getLyrics", &format!("&artist={}&title={}", enc(artist), enc(title))) {
+            if let Some(t) = v["lyrics"]["value"].as_str().filter(|t| !t.trim().is_empty()) {
+                let lines: Vec<Value> = t.lines().map(|l| serde_json::json!([-1, l.trim()])).collect();
+                return serde_json::json!({"synced": false, "lines": lines});
+            }
+        }
+        serde_json::json!({"synced": false, "lines": []})
+    }
+
     pub fn star(&self, id: &str, on: bool) {
         let _ = self.call(if on { "star" } else { "unstar" }, &format!("&id={}", enc(id)));
     }
