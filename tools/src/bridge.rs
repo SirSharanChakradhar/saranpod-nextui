@@ -59,7 +59,9 @@ struct Req {
     decision: Option<bool>,
     /// session + tool + input, to recognise the same call when it runs
     sig: String,
-    born: Instant,
+    /// shown on the Brick from this moment (auto mode: only once Claude Code really asks you)
+    show_at: Instant,
+    session: String,
 }
 
 /// Identifies one tool call across hooks (PermissionRequest, PostToolUse).
@@ -140,9 +142,23 @@ fn serve() {
                 let cwd = v["cwd"].as_str().unwrap_or("");
                 let project = cwd.rsplit('/').next().unwrap_or(cwd).to_string();
                 let detail = describe(&tool, &v["tool_input"]);
-                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None, sig: sig(&v), born: Instant::now() });
+                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None, sig: sig(&v), show_at: Instant::now() + if v["permission_mode"] == "auto" { Duration::from_secs(30) } else { Duration::from_millis(1500) }, session: v["session_id"].as_str().unwrap_or("").to_string() });
                 drop(s);
                 reply(r, 200, json!({ "wait": true, "id": id }));
+            }
+            ("POST", "/hook/notify") if local => {
+                // Claude Code is showing a permission prompt: that session's question is real, show it now
+                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let kind = v["notification_type"].as_str().unwrap_or("");
+                let msg = v["message"].as_str().unwrap_or("").to_lowercase();
+                if kind == "permission_prompt" || msg.contains("permission") {
+                    let sess = v["session_id"].as_str().unwrap_or("").to_string();
+                    for q in s.reqs.values_mut().filter(|q| q.session == sess) {
+                        q.show_at = q.show_at.min(Instant::now());
+                    }
+                }
+                drop(s);
+                reply(r, 200, json!({ "ok": true }));
             }
             ("POST", "/hook/done") if local => {
                 // the tool ran, so its question was answered somewhere else: take it off the Brick
@@ -179,7 +195,7 @@ fn serve() {
                     .reqs
                     .iter()
                     // a short grace: questions answered at once (auto-approve, the laptop) never show
-                    .filter(|(_, q)| q.decision.is_none() && q.born.elapsed() > Duration::from_millis(1500))
+                    .filter(|(_, q)| q.decision.is_none() && Instant::now() >= q.show_at)
                     .map(|(id, q)| json!({ "id": id, "tool": q.tool, "detail": q.detail, "project": q.project, "asked": q.asked }))
                     .collect();
                 pending.sort_by_key(|v| v["id"].as_u64());
@@ -261,9 +277,18 @@ fn statusline() {
 
 /// PostToolUse hook: tells the bridge this call is running/ran. Never prints anything.
 fn done() {
+    forward("done");
+}
+
+/// Notification hook: forwards Claude Code's notifications (permission prompts). Prints nothing.
+fn notify() {
+    forward("notify");
+}
+
+fn forward(what: &str) {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
-    let _ = agent(300).post(&format!("{LOCAL}/hook/done")).set("Content-Type", "application/json").send_string(&input);
+    let _ = agent(300).post(&format!("{LOCAL}/hook/{what}")).set("Content-Type", "application/json").send_string(&input);
 }
 
 fn main() {
@@ -271,8 +296,9 @@ fn main() {
         Some("serve") => serve(),
         Some("hook") => hook(),
         Some("done") => done(),
+        Some("notify") => notify(),
         Some("statusline") => statusline(),
         Some("key") => println!("{}", key()),
-        _ => eprintln!("usage: saranpod-bridge serve | hook | done | statusline | key"),
+        _ => eprintln!("usage: saranpod-bridge serve | hook | done | notify | statusline | key"),
     }
 }
