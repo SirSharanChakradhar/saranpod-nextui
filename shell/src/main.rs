@@ -33,6 +33,7 @@ struct Cfg {
     follow_theme: bool, // use the NextUI theme's accent colour instead of SaranPod red
     wallpaper: bool,    // show the NextUI theme wallpaper on the home screen
     clock12: bool,      // 12-hour clock
+    clocks: bool,       // show the clock widgets on the Widgets page (off by default)
     home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
@@ -45,13 +46,13 @@ impl Cfg {
             Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
             None => vec!["battery".into(), "calendar".into()],
         };
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), home }
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
         let _ = std::fs::write(
             format!("{DATA}/theme.cfg"),
-            format!("follow_theme={}\nwallpaper={}\nclock12={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.home.join(",")),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.home.join(",")),
         );
     }
 }
@@ -71,9 +72,45 @@ const WIDGETS: [(&str, &str); 9] = [
     ("system", "System"),
 ];
 const NW: usize = WIDGETS.len();
-const WCOLS: usize = 3;
+/// Widgets page grid: 4 square cells a row; small widgets take 1 cell, medium ones 2 (like iOS).
+const WCOLS: usize = 4;
+const WLAYOUT: [(&str, usize); 9] = [
+    ("calendar", 2),
+    ("battery", 1),
+    ("wifi", 1),
+    ("storage", 2),
+    ("system", 2),
+    ("clock", 1),
+    ("world", 1),
+    ("analog", 1),
+    ("glass", 1),
+];
+const CLOCKS: [&str; 4] = ["clock", "world", "analog", "glass"];
+
+/// (widget index, row, column, span) of every widget shown on the Widgets page.
+fn wslots(clocks: bool) -> Vec<(usize, usize, usize, usize)> {
+    let (mut out, mut row, mut col) = (Vec::new(), 0, 0);
+    for (key, span) in WLAYOUT {
+        if !clocks && CLOCKS.contains(&key) {
+            continue;
+        }
+        if col + span > WCOLS {
+            row += 1;
+            col = 0;
+        }
+        let idx = WIDGETS.iter().position(|w| w.0 == key).unwrap_or(0);
+        out.push((idx, row, col, span));
+        col += span;
+    }
+    out
+}
+
+/// The slot in `row` covering column `c` (or the nearest one).
+fn wslot_at(slots: &[(usize, usize, usize, usize)], row: usize, c: usize) -> Option<usize> {
+    slots.iter().filter(|s| s.1 == row).min_by_key(|s| if c >= s.2 && c < s.2 + s.3 { 0 } else { (s.2 as i32 - c as i32).unsigned_abs() as usize + 1 }).map(|s| s.0)
+}
 /// Settings shown on the Widgets page, under the widgets.
-const WSETTINGS: [&str; 5] = ["clock12", "accent", "wallpaper", "widget", "player"];
+const WSETTINGS: [&str; 6] = ["clocks", "clock12", "accent", "wallpaper", "widget", "player"];
 
 #[derive(Default, Clone)]
 struct Stats {
@@ -1149,14 +1186,30 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
             g.text(F::Bold, 34.0, &format!("{pct}%"), cx, bcy + 12.0, 0xffffffff, Align::Center);
             g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, cx, y + h - 18.0, 0x99ffffff, Align::Center);
         }
-        "calendar" if h >= 220.0 && w >= 260.0 => month_grid(g, x, y, w, h),
+        "calendar" if h >= 200.0 && w >= 200.0 => {
+            if w > h * 1.6 {
+                // medium: big date on the left, the month on the right
+                let (wd_, d, _) = saranpod_ui::date();
+                let lw = w * 0.38;
+                g.text(F::Bold, 20.0, &DAYS[wd_ as usize % 7].to_uppercase(), x + 26.0, y + 44.0, 0xffff3b30, Align::Left);
+                g.text(F::Bold, h * 0.42, &d.to_string(), x + 22.0, y + h * 0.62, 0xffffffff, Align::Left);
+                month_grid(g, x + lw - 10.0, y, w - lw + 10.0, h);
+            } else {
+                month_grid(g, x, y, w, h);
+            }
+        }
         "glass" => {
             // big Liquid Glass time, like the laptop's glass-text clock
             let t = saranpod_ui::clock();
             let size = (h * 0.42).min(w * 0.32);
             g.glass_text(F::Bold, size, &t, cx, y + h * 0.5 + size * 0.36, 0xffffffff, Align::Center);
             let (wd_, d, mo) = saranpod_ui::date();
-            g.text(F::Semi, 20.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), cx, y + h - 26.0, 0xb3ffffff, Align::Center);
+            let date = if w < 300.0 {
+                format!("{} {} {}", &DAYS[wd_ as usize % 7][..3], d, &MONTHS[mo as usize % 12][..3])
+            } else {
+                format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12])
+            };
+            g.text(F::Semi, 20.0, &date, cx, y + h - 26.0, 0xb3ffffff, Align::Center);
         }
         "calendar" => {
             let (wd_, d, mo) = saranpod_ui::date();
@@ -1228,30 +1281,33 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     wd::backdrop(g, wp.as_ref(), accent, 0x66000000);
     wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
     page_dots(g, 0);
-    // 3 columns, two big rows on screen; the page scrolls a row at a time
-    let rows = (NW + WCOLS - 1) / WCOLS;
-    if sel < NW {
-        let r = sel / WCOLS;
+    // square cells, 4 a row, two rows on screen; the page scrolls a row at a time
+    let slots = wslots(app.cfg.clocks);
+    let rows = slots.last().map(|s| s.1 + 1).unwrap_or(1);
+    if let Some(cur) = slots.iter().find(|s| s.0 == sel) {
+        let r = cur.1;
         if r < app.wscroll {
             app.wscroll = r;
         } else if r > app.wscroll + 1 {
             app.wscroll = r - 1;
         }
     }
-    let (m, gap, ch) = (28.0f32, 22.0f32, 250.0f32);
-    let cw = (W as f32 - 2.0 * m - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
-    let top = 88.0;
-    for (i, (key, name)) in WIDGETS.iter().enumerate() {
-        let (r, c) = (i / WCOLS, i % WCOLS);
+    app.wscroll = app.wscroll.min(rows.saturating_sub(2));
+    let (m, gap) = (28.0f32, 22.0f32);
+    let cell = (W as f32 - 2.0 * m - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
+    let top = 76.0 + (628.0 - 76.0 - (2.0 * cell + gap)) / 2.0;
+    for &(i, r, c, span) in &slots {
         if r < app.wscroll || r > app.wscroll + 1 {
             continue;
         }
-        let x = m + c as f32 * (cw + gap);
-        let y = top + (r - app.wscroll) as f32 * (ch + gap);
+        let key = WIDGETS[i].0;
+        let x = m + c as f32 * (cell + gap);
+        let y = top + (r - app.wscroll) as f32 * (cell + gap);
+        let cw = cell * span as f32 + gap * (span as f32 - 1.0);
         if sel == i {
-            g.focus(x, y, cw, ch, wradius(cw, ch));
+            g.focus(x, y, cw, cell, wradius(cw, cell));
         }
-        draw_widget(g, app, key, x, y, cw, ch);
+        draw_widget(g, app, key, x, y, cw, cell);
         if app.cfg.home.iter().any(|h| h == key) {
             // small green check badge on the corner, like iOS selection
             let (bx, by) = (x + cw - 10.0, y + 10.0);
@@ -1259,12 +1315,13 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
             g.circle(bx, by, 14.0, 0xff34c759);
             g.text(F::Bold, 17.0, "✓", bx, by + 6.0, 0xffffffff, Align::Center);
         }
-        let _ = name;
     }
-    // scroll position: small dots on the right edge
-    for r in 0..rows.saturating_sub(1) {
-        let on = r == app.wscroll;
-        g.pill(W as f32 - 13.0, top + 200.0 + r as f32 * 26.0, 6.0, if on { 20.0 } else { 6.0 }, 3.0, if on { 0xe6ffffff } else { 0x59ffffff });
+    // scroll position: small dots on the right edge (only when there is more to see)
+    if rows > 2 {
+        for r in 0..rows - 1 {
+            let on = r == app.wscroll;
+            g.pill(W as f32 - 13.0, top + cell - 20.0 + r as f32 * 26.0, 6.0, if on { 20.0 } else { 6.0 }, 3.0, if on { 0xe6ffffff } else { 0x59ffffff });
+        }
     }
     // settings strip
     let (sx, sy, sw, sh) = (m, 628.0f32, W as f32 - 2.0 * m, 72.0f32);
@@ -1273,6 +1330,7 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     for (k, key) in WSETTINGS.iter().enumerate() {
         let tx = sx + k as f32 * tw;
         let (label, on, value) = match *key {
+            "clocks" => ("Clocks", app.cfg.clocks, None),
             "clock12" => ("12-hour", app.cfg.clock12, None),
             "accent" => ("Accent", app.cfg.follow_theme, None),
             "widget" => ("Widget", false, Some(saranpod_ui::nowplaying::WIDGET_STYLES[app.widget_style])),
@@ -1282,12 +1340,12 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
         if sel == NW + k {
             g.pill(tx + 7.0, sy + 7.0, tw - 14.0, sh - 14.0, (sh - 14.0) / 2.0, 0x33ffffff);
         }
-        g.text(F::Semi, 19.0, label, tx + 18.0, sy + sh / 2.0 + 7.0, 0xffffffff, Align::Left);
+        g.text(F::Semi, 17.0, label, tx + 16.0, sy + sh / 2.0 + 6.0, 0xffffffff, Align::Left);
         match value {
             Some(v) => {
-                g.text(F::Semi, 19.0, v, tx + tw - 24.0, sy + sh / 2.0 + 7.0, 0xff0a84ff, Align::Right);
+                g.text(F::Semi, 17.0, v, tx + tw - 18.0, sy + sh / 2.0 + 6.0, 0xff0a84ff, Align::Right);
             }
-            None => switch(g, tx + tw - 66.0, sy + sh / 2.0, on),
+            None => switch(g, tx + tw - 64.0, sy + sh / 2.0, on),
         }
     }
     let add = if sel < NW && app.cfg.home.iter().any(|h| h == WIDGETS[sel].0) { "Remove from Home" } else if sel < NW { "Add to Home" } else { "Switch" };
@@ -1525,7 +1583,7 @@ fn main() {
             Some(("zone", "dock")) => app.zone = Zone::Dock,
             Some(("menu", v)) => app.menu_sel = v.parse().unwrap_or(0).min(MENU.len() - 1),
             Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(app.dock.len().saturating_sub(1)),
-            Some(("page", "widgets")) => app.widgets = Some(0),
+            Some(("page", "widgets")) => app.widgets = Some(wslots(app.cfg.clocks)[0].0),
             Some(("wsel", v)) => app.widgets = v.parse().ok(),
             Some(("cc", "1")) => app.cc = Some(0),
             Some(("lib", v)) => {
@@ -1654,6 +1712,10 @@ fn main() {
                             }
                             B_A => {
                                 match WSETTINGS[sel - NW] {
+                                    "clocks" => {
+                                        app.cfg.clocks = !app.cfg.clocks;
+                                        app.wscroll = 0;
+                                    }
                                     "clock12" => {
                                         app.cfg.clock12 = !app.cfg.clock12;
                                         saranpod_ui::set_12h(app.cfg.clock12);
@@ -1807,26 +1869,34 @@ fn main() {
                         continue;
                     }
                     if let Some(sel) = app.widgets {
+                        let slots = wslots(app.cfg.clocks);
+                        let last_row = slots.last().map(|s| s.1).unwrap_or(0);
                         let ns = if sel < NW {
-                            let (r, c) = (sel / WCOLS, sel % WCOLS);
-                            if dx > 0 && (c == WCOLS - 1 || sel == NW - 1) {
-                                app.widgets = None; // → Home
-                                continue;
-                            }
-                            if dy > 0 && r == (NW - 1) / WCOLS {
-                                NW + (c * WSETTINGS.len() / WCOLS) // down into the settings strip
+                            let cur = slots.iter().find(|s| s.0 == sel).copied().unwrap_or(slots[0]);
+                            let (_, r, c, span) = cur;
+                            let mid = c + (span - 1) / 2;
+                            if dx != 0 {
+                                let row: Vec<_> = slots.iter().filter(|s| s.1 == r).collect();
+                                let pos = row.iter().position(|s| s.0 == cur.0).unwrap_or(0) as i32 + dx;
+                                if pos >= row.len() as i32 {
+                                    app.widgets = None; // → Home
+                                    continue;
+                                }
+                                row[pos.max(0) as usize].0
+                            } else if dy > 0 && r == last_row {
+                                NW + 1 + (mid * (WSETTINGS.len() - 1) / WCOLS) // down into the settings strip
                             } else if dy > 0 {
-                                ((r + 1) * WCOLS + c).min(NW - 1)
+                                wslot_at(&slots, r + 1, mid).unwrap_or(sel)
                             } else if dy < 0 && r > 0 {
-                                (r - 1) * WCOLS + c
+                                wslot_at(&slots, r - 1, mid).unwrap_or(sel)
                             } else {
-                                (sel as i32 + dx).clamp(0, NW as i32 - 1) as usize
+                                sel
                             }
                         } else {
                             let k = sel - NW;
                             if dy < 0 {
                                 let c = (k * WCOLS / WSETTINGS.len()).min(WCOLS - 1);
-                                (((NW - 1) / WCOLS) * WCOLS + c).min(NW - 1)
+                                wslot_at(&slots, last_row, c).unwrap_or(0)
                             } else if dx > 0 && k == WSETTINGS.len() - 1 {
                                 app.widgets = None;
                                 continue;
@@ -1865,7 +1935,7 @@ fn main() {
                         match app.zone {
                             Zone::Menu => {
                                 if dx < 0 {
-                                    app.widgets = Some(0); // ← Widgets page
+                                    app.widgets = Some(wslots(app.cfg.clocks)[0].0); // ← Widgets page
                                 }
                                 if dy < 0 && app.menu_sel == 0 {
                                     app.cc = Some(0); // pull down Control Centre
@@ -1904,7 +1974,7 @@ fn main() {
                                     if app.dock_sel > 0 {
                                         app.dock_sel -= 1;
                                     } else {
-                                        app.widgets = Some(0);
+                                        app.widgets = Some(wslots(app.cfg.clocks)[0].0);
                                     }
                                 }
                                 if dx > 0 {
