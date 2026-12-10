@@ -12,3 +12,9 @@ path = "src/cuscon.rs"
 [dependencies]
 image = { workspace = true, features = ["png", "webp"] }
 serde_json = { workspace = true }
+tiny_http = "0.12"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[[bin]]
+name = "saranpod-bridge"
+path = "src/bridge.rs"

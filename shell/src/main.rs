@@ -63,7 +63,7 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 13] = [
+const WIDGETS: [(&str, &str); 14] = [
     ("clock", "Clock"),
     ("world", "World Clock"),
     ("calendar", "Calendar"),
@@ -77,16 +77,18 @@ const WIDGETS: [(&str, &str); 13] = [
     ("lan", "LAN Devices"),
     ("memos", "Memos"),
     ("tv", "TV Remote"),
+    ("claude", "Claude"),
 ];
 const NW: usize = WIDGETS.len();
 /// Widgets page grid: 4 square cells a row; small widgets take 1 cell, medium ones 2 (like iOS).
 const WCOLS: usize = 4;
-const WLAYOUT: [(&str, usize); 13] = [
+const WLAYOUT: [(&str, usize); 14] = [
     ("calendar", 2),
     ("battery", 1),
     ("wifi", 1),
     ("storage", 2),
     ("system", 2),
+    ("claude", 2),
     ("speed", 1),
     ("lan", 1),
     ("memos", 2),
@@ -2126,6 +2128,14 @@ fn main() {
         app.apps.now_playing = app.music.song.as_ref().map(|s| format!("{} — {}", s.title, s.artist));
         if app.apps.poll() {
             dirty = true;
+        }
+        if app.apps.wake {
+            // Claude is asking something: wake the screen so it can be answered
+            app.apps.wake = false;
+            if !screen_on {
+                screen_on = true;
+                app.sys.backlight(true);
+            }
         }
         if last_stats.elapsed() > Duration::from_secs(5) {
             last_stats = Instant::now();

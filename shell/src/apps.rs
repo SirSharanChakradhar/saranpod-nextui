@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 pub const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg";
 
 /// Widget keys that open a pop-up app.
-pub const APPS: [&str; 4] = ["speed", "lan", "memos", "tv"];
+pub const APPS: [&str; 5] = ["claude", "speed", "lan", "memos", "tv"];
+const APPROVALS_FLAG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/claude-approvals";
 
 pub fn is_app(key: &str) -> bool {
     APPS.contains(&key)
@@ -92,7 +93,29 @@ pub struct Tv {
     pub asking: bool, // the TV is showing "Allow USB debugging?"
 }
 
+#[derive(Clone)]
+pub struct Pending {
+    pub id: u64,
+    pub tool: String,
+    pub detail: String,
+    pub project: String,
+    pub asked: i64,
+}
+
+#[derive(Clone, Default)]
+pub struct Claude {
+    pub reachable: bool,
+    pub host: String,
+    pub five: Option<(f32, i64)>, // used %, resets at (unix)
+    pub week: Option<(f32, i64)>,
+    pub model: String,
+    pub usage_at: i64,
+    pub pending: Vec<Pending>,
+    pub error: Option<String>,
+}
+
 pub enum Msg {
+    Claude(Claude),
     Speed(Speed),
     Lan(Lan),
     Memos(Memos),
@@ -114,14 +137,42 @@ pub struct Apps {
     pub tv: Tv,
     tv_keys: Option<Sender<u32>>,
     flash: Option<(&'static str, Instant)>, // remote button just pressed
+    pub claude: Claude,
+    approvals: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// a new question from Claude arrived: the theme wakes the screen
+    pub wake: bool,
 }
 
 impl Apps {
     pub fn new() -> Apps {
         let (tx, rx) = channel();
-        let mut a = Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default(), memos: Memos::default(), now_playing: None, confirm: None, tv: Tv::default(), tv_keys: None, flash: None };
+        let mut a = Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default(), memos: Memos::default(), now_playing: None, confirm: None, tv: Tv::default(), tv_keys: None, flash: None, claude: Claude::default(), approvals: Default::default(), wake: false };
+        a.approvals.store(std::path::Path::new(APPROVALS_FLAG).exists(), std::sync::atomic::Ordering::Relaxed);
         a.fetch_memos(); // so the widget has something to show
+        if let (Some(url), Some(key)) = (a.cfg.get("bridge").cloned(), a.cfg.get("bridge_key").cloned()) {
+            let (tx, on) = (a.tx.clone(), a.approvals.clone());
+            std::thread::spawn(move || claude_poll(url, key, on, tx));
+        } else {
+            a.claude.error = Some("Add bridge and bridge_key to apps.cfg".into());
+        }
         a
+    }
+
+    pub fn approvals_on(&self) -> bool {
+        self.approvals.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn answer(&mut self, allow: bool) {
+        let Some(p) = self.claude.pending.get(self.sel).cloned() else { return };
+        self.claude.pending.retain(|q| q.id != p.id);
+        self.sel = self.sel.min(self.claude.pending.len().saturating_sub(1));
+        let (Some(url), Some(key)) = (self.cfg.get("bridge").cloned(), self.cfg.get("bridge_key").cloned()) else { return };
+        std::thread::spawn(move || {
+            let _ = ureq::post(&format!("{url}/answer"))
+                .set("X-Key", &key)
+                .timeout(Duration::from_secs(4))
+                .send_json(serde_json::json!({ "id": p.id, "allow": allow }));
+        });
     }
 
     fn fetch_memos(&mut self) {
@@ -179,6 +230,19 @@ impl Apps {
                 Msg::Lan(l) => self.lan = l,
                 Msg::Memos(m) => self.memos = m,
                 Msg::Tv(t) => self.tv = t,
+                Msg::Claude(c) => {
+                    // a question we haven't seen: pop up (and wake the screen)
+                    let new = c.pending.iter().any(|p| !self.claude.pending.iter().any(|q| q.id == p.id));
+                    if new && self.approvals_on() {
+                        if self.open != Some("claude") {
+                            self.open = Some("claude");
+                            self.sel = 0;
+                        }
+                        self.wake = true;
+                    }
+                    self.claude = c;
+                    self.sel = self.sel.min(self.claude.pending.len().saturating_sub(1));
+                }
             }
         }
         changed
@@ -268,6 +332,17 @@ impl Apps {
         }
         match b {
             B_B | B_MENU => self.open = None,
+            B_A if k == "claude" => self.answer(true),
+            B_X if k == "claude" => self.answer(false),
+            B_Y if k == "claude" => {
+                let on = !self.approvals_on();
+                self.approvals.store(on, std::sync::atomic::Ordering::Relaxed);
+                if on {
+                    let _ = std::fs::write(APPROVALS_FLAG, "1");
+                } else {
+                    let _ = std::fs::remove_file(APPROVALS_FLAG);
+                }
+            }
             B_X if k == "memos" => {
                 // post what's playing (press twice to confirm)
                 let Some(np) = self.now_playing.clone() else {
@@ -303,6 +378,13 @@ impl Apps {
             }
             return;
         }
+        if self.open == Some("claude") {
+            let n = self.claude.pending.len();
+            if n > 0 {
+                self.sel = (self.sel as i32 + dy).clamp(0, n as i32 - 1) as usize;
+            }
+            return;
+        }
         if self.open == Some("memos") {
             let n = self.memos.list.len();
             if n > 0 {
@@ -334,6 +416,16 @@ impl Apps {
             "speed" => self.draw_speed(g, x, y, w, h, accent),
             "lan" => self.draw_lan(g, x, y, w, h),
             "memos" => self.draw_memos(g, x, y, w, h),
+            "claude" => {
+                self.draw_claude(g, x, y, w, h);
+                let sw = if self.approvals_on() { "Stop answering here" } else { "Answer here" };
+                if self.claude.pending.is_empty() {
+                    wd::hints(g, &[("Y", sw)], &[("B", "Close")]);
+                } else {
+                    wd::hints(g, &[("Y", sw)], &[("X", "Deny"), ("A", "Allow")]);
+                }
+                return;
+            }
             "tv" => {
                 self.draw_tv(g, x, y, w, h);
                 wd::hints(g, &[("MENU", "Close"), ("Y", "Home"), ("X", "Play")], &[("B", "Back"), ("A", "OK")]);
@@ -477,6 +569,76 @@ impl Apps {
         if l.scanning && l.devices.is_empty() {
             g.pill(x + w / 2.0 - 150.0, y + h / 2.0, 300.0, 8.0, 4.0, 0x26ffffff);
             g.pill(x + w / 2.0 - 150.0, y + h / 2.0, (300.0 * l.progress).max(8.0), 8.0, 4.0, 0xe6ffffff);
+        }
+    }
+
+    fn draw_claude(&mut self, g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
+        const ORANGE: u32 = 0xffd97757;
+        let c = self.claude.clone();
+        let sub = if let Some(e) = &c.error {
+            e.clone()
+        } else if !c.reachable {
+            "Can't reach the laptop".into()
+        } else if c.usage_at > 0 {
+            format!("{} · usage from {}", c.host, rel_time(unix_now() - c.usage_at).to_lowercase())
+        } else {
+            format!("{} · usage shows after Claude replies", c.host)
+        };
+        Self::title(g, x + 16.0, y + 8.0, "sparkle", "Claude", &sub, ORANGE);
+        // switch: answer Claude's questions from here
+        let on = self.approvals_on();
+        let (sx, sy) = (x + w - 300.0, y + 40.0);
+        g.text(F::Semi, 18.0, "Answer here", sx, sy + 26.0, 0xccffffff, Align::Left);
+        g.pill(sx + 140.0, sy + 6.0, 56.0, 32.0, 16.0, if on { 0xff34c759 } else { 0x40ffffff });
+        g.circle(if on { sx + 180.0 } else { sx + 156.0 }, sy + 22.0, 13.0, 0xffffffff);
+        g.text(F::Med, 15.0, "Y", sx + 214.0, sy + 27.0, 0x80ffffff, Align::Left);
+        // usage bars
+        let (ux, uw) = (x + 32.0, w - 64.0);
+        let mut uy = y + 120.0;
+        for (label, v) in [("5-hour limit", c.five), ("Weekly limit", c.week)] {
+            g.text(F::Semi, 20.0, label, ux, uy + 20.0, 0xffffffff, Align::Left);
+            let right = match v {
+                Some((p, at)) => format!("{p:.0}% · resets {}", clock_at(at)),
+                None => "—".into(),
+            };
+            g.text(F::Med, 18.0, &right, ux + uw, uy + 20.0, 0x99ffffff, Align::Right);
+            let frac = v.map(|(p, _)| p / 100.0).unwrap_or(0.0).clamp(0.0, 1.0);
+            let col = if frac > 0.85 { 0xffff453a } else if frac > 0.6 { 0xffff9f0a } else { ORANGE };
+            g.pill(ux, uy + 34.0, uw, 10.0, 5.0, 0x26ffffff);
+            if frac > 0.0 {
+                g.pill(ux, uy + 34.0, (uw * frac).max(10.0), 10.0, 5.0, col);
+            }
+            uy += 70.0;
+        }
+        // questions waiting for an answer
+        let top = y + 270.0;
+        if c.pending.is_empty() {
+            let msg = if on { "No questions from Claude right now" } else { "Turn on Answer here (Y) to approve from the Brick" };
+            g.text(F::Semi, 21.0, msg, x + w / 2.0, top + 120.0, 0x99ffffff, Align::Center);
+            return;
+        }
+        let mut cy = top;
+        let first = self.sel.saturating_sub(1);
+        for (i, p) in c.pending.iter().enumerate().skip(first) {
+            if cy > y + h - 80.0 {
+                break;
+            }
+            let sel = i == self.sel;
+            let lines = wrap(g, F::Med, 19.0, &p.detail, uw - 48.0, if sel { 5 } else { 1 });
+            let ch = (60.0 + lines.len() as f32 * 25.0 + 12.0).min(y + h - 16.0 - cy);
+            if sel {
+                g.focus(ux, cy, uw, ch, 22.0);
+            }
+            g.pill(ux, cy, uw, ch, 22.0, if sel { 0x33ffffff } else { 0x14ffffff });
+            let tw = g.fonts.width(F::Bold, 17.0, &p.tool) + 24.0;
+            g.pill(ux + 20.0, cy + 14.0, tw, 30.0, 15.0, ORANGE);
+            g.text(F::Bold, 17.0, &p.tool, ux + 20.0 + tw / 2.0, cy + 35.0, 0xffffffff, Align::Center);
+            g.text(F::Semi, 18.0, &format!("in {}", p.project), ux + 32.0 + tw, cy + 35.0, 0xccffffff, Align::Left);
+            g.text(F::Med, 16.0, &rel_time(unix_now() - p.asked), ux + uw - 20.0, cy + 35.0, 0x80ffffff, Align::Right);
+            for (k, l) in lines.iter().enumerate() {
+                g.text(F::Med, 19.0, l, ux + 22.0, cy + 76.0 + k as f32 * 25.0, 0xffffffff, Align::Left);
+            }
+            cy += ch + 12.0;
         }
     }
 
@@ -641,6 +803,32 @@ impl Apps {
                 }
                 g.text(F::Med, 17.0, &format!("{} notes", m.list.len()), x + pad, y + h - 20.0, 0x80ffffff, Align::Left);
             }
+            "claude" => {
+                let c = &self.claude;
+                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, 0xffd97757);
+                g.glyph("sparkle", x + pad + 16.0, y + pad + 16.0, 18.0, 0xffffffff);
+                g.text(F::Semi, 20.0, "Claude", x + pad + 42.0, y + pad + 23.0, 0xffffffff, Align::Left);
+                if !c.pending.is_empty() {
+                    let t = format!("{} waiting", c.pending.len());
+                    let tw = g.fonts.width(F::Bold, 16.0, &t) + 22.0;
+                    g.pill(x + _w - pad - tw, y + pad + 2.0, tw, 28.0, 14.0, 0xffff453a);
+                    g.text(F::Bold, 16.0, &t, x + _w - pad - tw / 2.0, y + pad + 22.0, 0xffffffff, Align::Center);
+                }
+                let bw = _w - 2.0 * pad;
+                for (k, (label, v)) in [("5 hours", c.five), ("Week", c.week)].iter().enumerate() {
+                    let by = y + 86.0 + k as f32 * 60.0;
+                    g.text(F::Semi, 18.0, label, x + pad, by, 0xccffffff, Align::Left);
+                    let t = v.map(|(p, _)| format!("{p:.0}%")).unwrap_or("—".into());
+                    g.text(F::Bold, 18.0, &t, x + pad + bw, by, 0xffffffff, Align::Right);
+                    let f = v.map(|(p, _)| p / 100.0).unwrap_or(0.0).clamp(0.0, 1.0);
+                    g.pill(x + pad, by + 12.0, bw, 8.0, 4.0, 0x26ffffff);
+                    if f > 0.0 {
+                        g.pill(x + pad, by + 12.0, (bw * f).max(8.0), 8.0, 4.0, 0xffd97757);
+                    }
+                }
+                let foot = if c.error.is_some() { "Not set up".to_string() } else if !c.reachable { "Laptop not reachable".into() } else if self.approvals_on() { "Answering here".into() } else { c.host.clone() };
+                g.text(F::Med, 17.0, &foot, x + pad, y + h - 20.0, 0x80ffffff, Align::Left);
+            }
             "tv" => {
                 let t = &self.tv;
                 g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, if t.connected { 0xff30d158 } else { 0xff5e5ce6 });
@@ -681,6 +869,27 @@ impl Apps {
                 g.text(F::Med, 17.0, &foot, x + pad, y + h - 20.0, 0x80ffffff, Align::Left);
             }
             _ => {}
+        }
+    }
+}
+
+/// Local clock time of a unix timestamp: "4:10 pm", or "Mon 9:00 am" if not today.
+fn clock_at(t: i64) -> String {
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let tt = t as libc::time_t;
+        libc::localtime_r(&tt, &mut tm);
+        let mut now: libc::tm = std::mem::zeroed();
+        let n = unix_now() as libc::time_t;
+        libc::localtime_r(&n, &mut now);
+        let h12 = (tm.tm_hour + 11) % 12 + 1;
+        let ap = if tm.tm_hour < 12 { "am" } else { "pm" };
+        let time = format!("{h12}:{:02} {ap}", tm.tm_min);
+        if tm.tm_yday == now.tm_yday && tm.tm_year == now.tm_year {
+            time
+        } else {
+            const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            format!("{} {time}", D[tm.tm_wday as usize % 7])
         }
     }
 }
@@ -1128,5 +1337,49 @@ fn tv_worker(addr: String, tx: Sender<Msg>, keys: Receiver<u32>) {
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- Claude (via saranpod-bridge on the PC)
+
+fn claude_poll(url: String, key: String, approvals: std::sync::Arc<std::sync::atomic::AtomicBool>, tx: Sender<Msg>) {
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout(Duration::from_secs(4)).build();
+    loop {
+        let on = approvals.load(std::sync::atomic::Ordering::Relaxed);
+        let r = agent.get(&format!("{url}/status?approvals={}", on as u8)).set("X-Key", &key).call();
+        let mut c = Claude::default();
+        match r.ok().and_then(|r| r.into_json::<serde_json::Value>().ok()) {
+            Some(v) => {
+                c.reachable = true;
+                c.host = v["host"].as_str().unwrap_or("").to_string();
+                c.usage_at = v["usage_at"].as_i64().unwrap_or(0);
+                let lim = &v["usage"]["rate_limits"];
+                let win = |w: &str| lim[w]["used_percentage"].as_f64().map(|p| (p as f32, lim[w]["resets_at"].as_i64().unwrap_or(0)));
+                c.five = win("five_hour");
+                c.week = win("seven_day");
+                c.model = v["usage"]["model"].as_str().unwrap_or("").to_string();
+                c.pending = v["pending"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|p| Pending {
+                                id: p["id"].as_u64().unwrap_or(0),
+                                tool: p["tool"].as_str().unwrap_or("?").to_string(),
+                                detail: p["detail"].as_str().unwrap_or("").to_string(),
+                                project: p["project"].as_str().unwrap_or("").to_string(),
+                                asked: p["asked"].as_i64().unwrap_or(0),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            None => c.reachable = false,
+        }
+        let ok = c.reachable;
+        if tx.send(Msg::Claude(c)).is_err() {
+            return;
+        }
+        // quick while the laptop answers (questions show up fast), slow when it's away
+        std::thread::sleep(Duration::from_millis(if ok { 1500 } else { 10_000 }));
     }
 }

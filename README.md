@@ -72,6 +72,46 @@ quality=original
 The password stays on the SD card. Requests use Subsonic's salted token auth, so the password
 itself is never sent.
 
+## Pop-up apps
+
+Some widgets are small apps: press A on the tile to open them over the current screen.
+
+| App | What it does |
+|---|---|
+| Claude | Shows your Claude plan usage (5-hour and weekly), and lets you **allow or deny** Claude Code's permission prompts from the Brick. |
+| Speed Test | Measures download, upload and ping (Cloudflare), plus optional home-network speed. |
+| LAN Devices | Lists the devices on your Wi-Fi, with names from your DNS (e.g. Pi-hole). |
+| Memos | Shows recent notes from a [Memos](https://usememos.com) server. X posts what's playing. |
+| TV Remote | Controls an Android TV over ADB (network debugging on). The Brick's buttons become the remote. |
+
+They read `/mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg` (keep it private):
+
+```
+memos_url=https://memos.example.com
+memos_token=your-memos-access-token
+tv=192.168.1.50:5555
+bridge=http://your-pc.lan:8787
+bridge_key=output-of-saranpod-bridge-key
+speed_lan=http://your-server:3010/downloading   # optional
+```
+
+### Claude bridge (on your PC)
+
+`saranpod-bridge` runs next to Claude Code and serves the Brick:
+
+```sh
+cargo install --path tools --bin saranpod-bridge   # or copy target/release/saranpod-bridge
+saranpod-bridge key                                # put this in apps.cfg as bridge_key
+saranpod-bridge serve                              # run it as a user service
+```
+
+Then in `~/.claude/settings.json` add a `PermissionRequest` command hook running
+`saranpod-bridge hook`, and a `statusLine` command running `saranpod-bridge statusline` (that's
+how the plan usage reaches it). On the Brick, open Claude and press Y ("Answer here").
+
+The hook never allows anything by itself. If the bridge isn't running, the Brick isn't
+answering, or nobody answers in 90 seconds, Claude Code shows its normal prompt.
+
 ## Layout
 
 | Folder | What |
@@ -79,7 +119,7 @@ itself is never sent.
 | `ui/` | shared design kit: drawing, glass, fonts, status bar, Now Playing styles |
 | `shell/` | the SaranPod home screen |
 | `music/` | the music app and its background service |
-| `tools/` | PC-side helpers (Cuscon icon import) |
+| `tools/` | PC-side helpers: Cuscon icon import, `saranpod-bridge` |
 | `sd/` | what goes on the SD card: paks and the boot hook |
 
 ## License
