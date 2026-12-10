@@ -28,12 +28,33 @@ pub fn log(msg: &str) {
     eprintln!("{msg}");
 }
 
+static CLOCK12: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Use a 12-hour clock (iOS style, no AM/PM in the status bar).
+pub fn set_12h(on: bool) {
+    CLOCK12.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn clock() -> String {
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
-        format!("{}:{:02}", tm.tm_hour, tm.tm_min)
+        let h = if CLOCK12.load(std::sync::atomic::Ordering::Relaxed) { (tm.tm_hour + 11) % 12 + 1 } else { tm.tm_hour };
+        format!("{}:{:02}", h, tm.tm_min)
+    }
+}
+
+/// "AM"/"PM" when the 12-hour clock is on, else "".
+pub fn ampm() -> &'static str {
+    if !CLOCK12.load(std::sync::atomic::Ordering::Relaxed) {
+        return "";
+    }
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        if tm.tm_hour < 12 { "AM" } else { "PM" }
     }
 }
 

@@ -32,17 +32,78 @@ const MUSIC_PAK: &str = "/mnt/SDCARD/Tools/tg5040/SaranPod Music.pak";
 struct Cfg {
     follow_theme: bool, // use the NextUI theme's accent colour instead of SaranPod red
     wallpaper: bool,    // show the NextUI theme wallpaper on the home screen
+    clock12: bool,      // 12-hour clock
+    home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
 impl Cfg {
     fn load() -> Cfg {
         let t = std::fs::read_to_string(format!("{DATA}/theme.cfg")).unwrap_or_default();
-        let get = |k: &str, d: bool| t.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim() == "1").unwrap_or(d);
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true) }
+        let raw = |k: &str| t.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim().to_string());
+        let get = |k: &str, d: bool| raw(k).map(|v| v == "1").unwrap_or(d);
+        let home = match raw("home") {
+            Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
+            None => vec!["battery".into(), "calendar".into()],
+        };
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
-        let _ = std::fs::write(format!("{DATA}/theme.cfg"), format!("follow_theme={}\nwallpaper={}\n", self.follow_theme as u8, self.wallpaper as u8));
+        let _ = std::fs::write(
+            format!("{DATA}/theme.cfg"),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.home.join(",")),
+        );
+    }
+}
+
+// ---------------------------------------------------------------- widgets
+
+/// (key, name) of every widget; the Widgets page shows them all.
+const WIDGETS: [(&str, &str); 6] = [("battery", "Battery"), ("calendar", "Calendar"), ("clock", "Clock"), ("storage", "Storage"), ("wifi", "Wi-Fi"), ("system", "System")];
+/// Settings shown on the Widgets page, under the widgets.
+const WSETTINGS: [&str; 3] = ["clock12", "accent", "wallpaper"];
+
+#[derive(Default, Clone)]
+struct Stats {
+    sd_free: f64, // GB
+    sd_total: f64,
+    ip: String,
+    mem_pct: f32,
+    temp: f32,
+    uptime: u64,
+}
+
+impl Stats {
+    fn read() -> Stats {
+        let mut st = Stats::default();
+        unsafe {
+            let mut v: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c"/mnt/SDCARD".as_ptr(), &mut v) == 0 {
+                let gb = |n: u64| n as f64 * v.f_frsize as f64 / 1e9;
+                st.sd_free = gb(v.f_bavail as u64);
+                st.sd_total = gb(v.f_blocks as u64);
+            }
+            let mut ifs: *mut libc::ifaddrs = std::ptr::null_mut();
+            if libc::getifaddrs(&mut ifs) == 0 {
+                let mut p = ifs;
+                while !p.is_null() {
+                    let a = (*p).ifa_addr;
+                    if !a.is_null() && (*a).sa_family as i32 == libc::AF_INET && std::ffi::CStr::from_ptr((*p).ifa_name).to_bytes() == b"wlan0" {
+                        let sin = a as *const libc::sockaddr_in;
+                        st.ip = std::net::Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr)).to_string();
+                    }
+                    p = (*p).ifa_next;
+                }
+                libc::freeifaddrs(ifs);
+            }
+        }
+        let mi = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let kb = |k: &str| mi.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        let (tot, avail) = (kb("MemTotal:"), kb("MemAvailable:"));
+        st.mem_pct = if tot > 0.0 { 100.0 * (1.0 - avail / tot) } else { 0.0 };
+        st.temp = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0) / 1000.0;
+        st.uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|v| v.split('.').next().and_then(|x| x.parse().ok())).unwrap_or(0);
+        st
     }
 }
 
@@ -305,6 +366,8 @@ struct App {
     cfg: Cfg,
     stack: Vec<Screen>,
     lib: Option<Lib>,
+    widgets: Option<usize>, // Widgets page open: selected widget (0..6) or setting (6..9)
+    stats: Stats,
     zone: Zone,
     above: Zone, // zone to go back to from the dock
     menu_sel: usize,
@@ -474,6 +537,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     }
     wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
     let (wd_, d, mo) = saranpod_ui::date();
+    let _ = accent;
 
     // ---- menu widget
     let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
@@ -564,24 +628,22 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         }
     }
 
-    // ---- small widgets: battery ring + calendar
+    // ---- small widgets (chosen on the Widgets page)
     let sy = uy + uh + 20.0;
     let sh = my + mh - sy;
     let sw = (uw - 20.0) / 2.0;
-    g.glass(ux, sy, sw, sh, 36.0);
-    let (pct, chg) = app.sys.battery();
-    let (bcx, bcy, br) = (ux + sw / 2.0, sy + sh / 2.0 - 14.0, 58.0);
-    g.arc(bcx, bcy, br, 0.0, std::f32::consts::TAU, 12.0, 0x33ffffff);
-    let col = if pct <= 20 && !chg { 0xffff3b30 } else { 0xff34c759 };
-    g.arc(bcx, bcy, br, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * pct.min(100) as f32 / 100.0, 12.0, col);
-    g.text(F::Bold, 34.0, &format!("{pct}%"), bcx, bcy + 12.0, 0xffffffff, Align::Center);
-    g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, bcx, sy + sh - 18.0, 0x99ffffff, Align::Center);
-
-    let kx = ux + sw + 20.0;
-    g.glass(kx, sy, sw, sh, 36.0);
-    g.text(F::Semi, 22.0, &DAYS[wd_ as usize % 7].to_uppercase(), kx + sw / 2.0, sy + 44.0, accent, Align::Center);
-    g.text(F::Bold, 86.0, &d.to_string(), kx + sw / 2.0, sy + 134.0, 0xffffffff, Align::Center);
-    g.text(F::Med, 20.0, MONTHS[mo as usize % 12], kx + sw / 2.0, sy + sh - 18.0, 0x99ffffff, Align::Center);
+    for k in 0..2 {
+        let x = ux + k as f32 * (sw + 20.0);
+        match app.cfg.home.get(k).cloned() {
+            Some(w) => draw_widget(g, app, &w, x, sy, sw, sh),
+            None => {
+                g.glass(x, sy, sw, sh, 36.0);
+                g.text(F::Semi, 21.0, "Add a widget", x + sw / 2.0, sy + sh / 2.0, 0x99ffffff, Align::Center);
+                g.text(F::Med, 18.0, "◀ on Home", x + sw / 2.0, sy + sh / 2.0 + 28.0, 0x66ffffff, Align::Center);
+            }
+        }
+    }
+    page_dots(g, 1);
 
     // ---- dock (apps only)
     let n = app.dock.len();
@@ -689,6 +751,7 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
     match open {
         None => {
             wd::header(g, "App Library", "‹ Home", true, accent, None, Some(total));
+            page_dots(g, 2);
             let (tw, gap, rowh) = (210.0f32, 40.0f32, 270.0f32);
             let x0 = (W as f32 - (LIB_COLS as f32 * tw + (LIB_COLS as f32 - 1.0) * gap)) / 2.0;
             let first_row = (sel / LIB_COLS).saturating_sub(1);
@@ -740,13 +803,155 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
     }
 }
 
+/// Page dots in the status bar: Widgets · Home · App Library.
+fn page_dots(g: &mut Gfx, cur: usize) {
+    let cx = W as f32 / 2.0;
+    g.pill(cx - 46.0, 30.0, 92.0, 24.0, 12.0, 0x33000000);
+    for i in 0..3 {
+        let x = cx + (i as f32 - 1.0) * 24.0;
+        g.circle(x, 42.0, if i == cur { 5.5 } else { 4.5 }, if i == cur { 0xffffffff } else { 0x66ffffff });
+    }
+}
+
+fn gb(v: f64) -> String {
+    if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") }
+}
+
+/// One widget, drawn to fit the rect (used on Home and on the Widgets page).
+fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h: f32) {
+    let accent = app.theme.accent;
+    g.glass(x, y, w, h, 36.0);
+    let cx = x + w / 2.0;
+    let st = app.stats.clone();
+    match kind {
+        "battery" => {
+            let (pct, chg) = app.sys.battery();
+            let (bcy, br) = (y + h * 0.44, (h * 0.3).min(w * 0.3));
+            g.arc(cx, bcy, br, 0.0, std::f32::consts::TAU, 12.0, 0x33ffffff);
+            let col = if pct <= 20 && !chg { 0xffff3b30 } else { 0xff34c759 };
+            g.arc(cx, bcy, br, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * pct.min(100) as f32 / 100.0, 12.0, col);
+            g.text(F::Bold, 34.0, &format!("{pct}%"), cx, bcy + 12.0, 0xffffffff, Align::Center);
+            g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, cx, y + h - 18.0, 0x99ffffff, Align::Center);
+        }
+        "calendar" => {
+            let (wd_, d, mo) = saranpod_ui::date();
+            g.text(F::Semi, 22.0, &DAYS[wd_ as usize % 7].to_uppercase(), cx, y + 44.0, accent, Align::Center);
+            g.text(F::Bold, h * 0.46, &d.to_string(), cx, y + h * 0.72, 0xffffffff, Align::Center);
+            g.text(F::Med, 20.0, MONTHS[mo as usize % 12], cx, y + h - 18.0, 0x99ffffff, Align::Center);
+        }
+        "clock" => {
+            let t = saranpod_ui::clock();
+            let ap = saranpod_ui::ampm();
+            let size = (h * 0.36).min(w * 0.26);
+            let tw = g.fonts.width(F::Bold, size, &t) + if ap.is_empty() { 0.0 } else { 44.0 };
+            g.text(F::Bold, size, &t, cx - tw / 2.0, y + h * 0.56, 0xffffffff, Align::Left);
+            if !ap.is_empty() {
+                g.text(F::Semi, 20.0, ap, cx + tw / 2.0, y + h * 0.56, 0xb3ffffff, Align::Right);
+            }
+            let (wd_, d, mo) = saranpod_ui::date();
+            g.text(F::Med, 21.0, &format!("{} {} {}", &DAYS[wd_ as usize % 7][..3], d, &MONTHS[mo as usize % 12][..3]), cx, y + h - 22.0, 0x99ffffff, Align::Center);
+        }
+        "storage" => {
+            g.text(F::Semi, 22.0, "Storage", x + 24.0, y + 40.0, 0xffffffff, Align::Left);
+            g.text(F::Med, 18.0, "SD card", x + w - 24.0, y + 40.0, 0x80ffffff, Align::Right);
+            g.text(F::Bold, (h * 0.2).min(36.0), &format!("{} GB free", gb(st.sd_free)), x + 24.0, y + h * 0.6, 0xffffffff, Align::Left);
+            let used = if st.sd_total > 0.0 { (1.0 - st.sd_free / st.sd_total) as f32 } else { 0.0 };
+            let (bx, bw, by) = (x + 24.0, w - 48.0, y + h - 56.0);
+            g.pill(bx, by, bw, 10.0, 5.0, 0x33ffffff);
+            g.pill(bx, by, (bw * used).max(10.0), 10.0, 5.0, if used > 0.9 { 0xffff9f0a } else { 0xff0a84ff });
+            g.text(F::Med, 18.0, &format!("{} of {} GB used", gb(st.sd_total - st.sd_free), gb(st.sd_total)), x + 24.0, y + h - 18.0, 0x99ffffff, Align::Left);
+        }
+        "wifi" => {
+            let on = app.sys.wifi();
+            let r = (h * 0.17).min(36.0);
+            let cy = y + h * 0.36;
+            g.circle(cx, cy, r, if on { 0xff0a84ff } else { 0x33ffffff });
+            g.glyph("wifi", cx, cy, r * 0.95, 0xffffffff);
+            g.text(F::Semi, 23.0, if on { "Connected" } else { "Not connected" }, cx, y + h * 0.72, 0xffffffff, Align::Center);
+            let ip = if on && !st.ip.is_empty() { st.ip.clone() } else { "Wi-Fi".into() };
+            g.text(F::Med, 18.0, &ip, cx, y + h - 18.0, 0x99ffffff, Align::Center);
+        }
+        _ => {
+            // system
+            g.text(F::Semi, 22.0, "System", x + 24.0, y + 40.0, 0xffffffff, Align::Left);
+            let (bx, bw) = (x + 24.0, w - 48.0);
+            let row = |g: &mut Gfx, yy: f32, label: &str, val: String, frac: f32, c: u32| {
+                g.text(F::Med, 19.0, label, bx, yy, 0xb3ffffff, Align::Left);
+                g.text(F::Semi, 19.0, &val, bx + bw, yy, 0xffffffff, Align::Right);
+                g.pill(bx, yy + 10.0, bw, 7.0, 3.5, 0x33ffffff);
+                g.pill(bx, yy + 10.0, (bw * frac.clamp(0.0, 1.0)).max(7.0), 7.0, 3.5, c);
+            };
+            row(g, y + h * 0.42, "Memory", format!("{:.0}%", st.mem_pct), st.mem_pct / 100.0, 0xff30d158);
+            row(g, y + h * 0.68, "Temperature", format!("{:.0}°C", st.temp), st.temp / 90.0, if st.temp > 70.0 { 0xffff9f0a } else { 0xff64d2ff });
+            let (hh, mm) = (st.uptime / 3600, st.uptime / 60 % 60);
+            g.text(F::Med, 18.0, &format!("Up {hh}h {mm}m"), bx, y + h - 16.0, 0x80ffffff, Align::Left);
+        }
+    }
+}
+
+/// iOS-style switch.
+fn switch(g: &mut Gfx, x: f32, cy: f32, on: bool) {
+    g.pill(x, cy - 16.0, 56.0, 32.0, 16.0, if on { 0xff34c759 } else { 0x40ffffff });
+    g.circle(if on { x + 40.0 } else { x + 16.0 }, cy, 13.0, 0xffffffff);
+}
+
+/// Widgets page: every widget (A puts it on / takes it off the Home screen) with the
+/// widget settings underneath, on one page.
+fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
+    let accent = app.theme.accent;
+    let wp = wallpaper(app, None);
+    wd::backdrop(g, wp.as_ref(), accent, 0x66000000);
+    wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
+    page_dots(g, 0);
+    wd::header(g, "Widgets", "A adds to Home (up to 2) · ✓ = on Home", false, accent, None, None);
+    let (cw, ch, gap) = (304.0f32, 196.0f32, 24.0f32);
+    for (i, (key, name)) in WIDGETS.iter().enumerate() {
+        let (r, c) = (i / 3, i % 3);
+        let x = 32.0 + c as f32 * (cw + gap);
+        let y = 176.0 + r as f32 * (ch + 22.0);
+        if sel == i {
+            g.focus(x, y, cw, ch, 36.0);
+        }
+        draw_widget(g, app, key, x, y, cw, ch);
+        if app.cfg.home.iter().any(|h| h == key) {
+            // small green check badge on the corner, like iOS selection
+            let (bx, by) = (x + cw - 8.0, y + 8.0);
+            g.circle(bx, by, 17.0, 0xff1c1c20);
+            g.circle(bx, by, 14.0, 0xff34c759);
+            g.text(F::Bold, 17.0, "✓", bx, by + 6.0, 0xffffffff, Align::Center);
+        }
+        let _ = name;
+    }
+    // settings strip
+    let (sx, sy, sw, sh) = (32.0f32, 618.0f32, W as f32 - 64.0, 78.0f32);
+    g.glass(sx, sy, sw, sh, 39.0);
+    let tw = sw / 3.0;
+    for (k, key) in WSETTINGS.iter().enumerate() {
+        let tx = sx + k as f32 * tw;
+        let (label, on) = match *key {
+            "clock12" => ("12-hour clock", app.cfg.clock12),
+            "accent" => ("Theme accent", app.cfg.follow_theme),
+            _ => ("Wallpaper", app.cfg.wallpaper),
+        };
+        if sel == 6 + k {
+            g.pill(tx + 8.0, sy + 8.0, tw - 16.0, sh - 16.0, (sh - 16.0) / 2.0, 0x33ffffff);
+        }
+        g.text(F::Semi, 23.0, label, tx + 30.0, sy + sh / 2.0 + 8.0, 0xffffffff, Align::Left);
+        switch(g, tx + tw - 84.0, sy + sh / 2.0, on);
+    }
+    wd::hints(g, &[("▶", "Home")], &[("B", "Back"), ("A", if sel < 6 { "Add / Remove" } else { "Switch" })]);
+}
+
 /// Control Centre: volume, brightness, Wi-Fi + battery, restart and power off.
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
-    g.rect(0.0, 0.0, W as f32, H as f32, 0x80000000);
+    // frosted: blur whatever is behind, like iOS
+    let behind = gfx::backdrop(&g.px);
+    g.blit(&behind);
+    g.rect(0.0, 0.0, W as f32, H as f32, 0x4d000000);
     let (x, y, w, h) = (W as f32 / 2.0 - 340.0, 72.0, 680.0, 620.0);
     g.glass(x, y, w, h, 44.0);
     g.text(F::Bold, 36.0, "Control Centre", x + 40.0, y + 60.0, 0xffffffff, Align::Left);
-    let accent = app.theme.accent;
+    let _ = app.theme.accent;
     let sliders = [("Volume", "speaker", app.sys.volume() as f32 / 20.0), ("Brightness", "sun", app.sys.brightness() as f32 / 10.0)];
     for (i, (label, glyph, v)) in sliders.iter().enumerate() {
         let sy = y + 96.0 + i as f32 * 120.0;
@@ -767,7 +972,8 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     for (i, (label, glyph, onv, sub)) in tiles.iter().enumerate() {
         let tx = x + 30.0 + i as f32 * (tw + 20.0);
         g.pill(tx, ty, tw, 100.0, 50.0, 0x1fffffff);
-        g.circle(tx + 54.0, ty + 50.0, 32.0, if *onv { accent } else { 0x33ffffff });
+        let on_col = if i == 0 { 0xff0a84ff } else { 0xff34c759 };
+        g.circle(tx + 54.0, ty + 50.0, 32.0, if *onv { on_col } else { 0x33ffffff });
         g.glyph(glyph, tx + 54.0, ty + 50.0, 30.0, 0xffffffff);
         g.text(F::Semi, 25.0, label, tx + 100.0, ty + 45.0, 0xffffffff, Align::Left);
         g.text(F::Med, 19.0, sub, tx + 100.0, ty + 72.0, 0x99ffffff, Align::Left);
@@ -778,7 +984,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
         let on = sel == 2 + k;
         g.pill(bx, by, tw, 100.0, 50.0, if on { 0xf2ffffff } else { 0x1fffffff });
         let c = if on { 0xff1c1c20 } else { 0xffffffff };
-        g.glyph(glyph, bx + 56.0, by + 50.0, 34.0, if on { 0xff1c1c20 } else { accent });
+        g.glyph(glyph, bx + 56.0, by + 50.0, 34.0, if on { 0xff1c1c20 } else { 0xffffffff });
         g.text(F::Semi, 27.0, label, bx + 100.0, by + 60.0, c, Align::Left);
     }
     wd::hints(g, &[("◀ ▶", "Adjust")], &[("B", "Close"), ("A", "Select")]);
@@ -792,6 +998,7 @@ fn main() {
     let sys = saranpod_ui::sys::Sys::new();
     let cfg = Cfg::load();
     let theme = Theme::load(cfg.follow_theme);
+    saranpod_ui::set_12h(cfg.clock12);
 
     let sdl = sdl2::init().expect("sdl");
     let video = sdl.video().expect("video");
@@ -812,6 +1019,8 @@ fn main() {
         cfg,
         stack: vec![],
         lib: None,
+        widgets: None,
+        stats: Stats::read(),
         zone: Zone::Menu,
         above: Zone::Menu,
         menu_sel: 0,
@@ -831,6 +1040,8 @@ fn main() {
             Some(("zone", "dock")) => app.zone = Zone::Dock,
             Some(("menu", v)) => app.menu_sel = v.parse().unwrap_or(0).min(MENU.len() - 1),
             Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(app.dock.len().saturating_sub(1)),
+            Some(("page", "widgets")) => app.widgets = Some(0),
+            Some(("cc", "1")) => app.cc = Some(0),
             Some(("lib", v)) => {
                 // came back from an app opened in the App Library: return there
                 let mut it = v.split(',').map(|x| x.parse::<usize>().ok());
@@ -854,6 +1065,7 @@ fn main() {
     let mut held: Option<(i32, Instant, Instant)> = None;
     let mut last_draw = Instant::now() - Duration::from_secs(10);
     let mut last_poll = Instant::now() - Duration::from_secs(10);
+    let mut last_stats = Instant::now();
     let mut dirty = true;
     'run: loop {
         let mut moves: Vec<i32> = vec![];
@@ -875,6 +1087,44 @@ fn main() {
                             B_B | B_SELECT | B_MENU => app.cc = None,
                             B_A if sel == 2 => app.act(Act::Restart),
                             B_A if sel == 3 => app.act(Act::PowerOff),
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    // Widgets page
+                    if let Some(sel) = app.widgets {
+                        match button_idx {
+                            B_A if sel < 6 => {
+                                let key = WIDGETS[sel].0.to_string();
+                                if let Some(p) = app.cfg.home.iter().position(|h| *h == key) {
+                                    app.cfg.home.remove(p);
+                                } else {
+                                    app.cfg.home.push(key);
+                                    if app.cfg.home.len() > 2 {
+                                        app.cfg.home.remove(0);
+                                    }
+                                }
+                                app.cfg.save();
+                            }
+                            B_A => {
+                                match WSETTINGS[sel - 6] {
+                                    "clock12" => {
+                                        app.cfg.clock12 = !app.cfg.clock12;
+                                        saranpod_ui::set_12h(app.cfg.clock12);
+                                    }
+                                    "accent" => {
+                                        app.cfg.follow_theme = !app.cfg.follow_theme;
+                                        app.theme = Theme::load(app.cfg.follow_theme);
+                                    }
+                                    _ => app.cfg.wallpaper = !app.cfg.wallpaper,
+                                }
+                                app.cfg.save();
+                            }
+                            B_B | B_MENU => app.widgets = None,
+                            B_SELECT => app.cc = Some(0),
+                            B_START => {
+                                ipc::send("toggle");
+                            }
                             _ => {}
                         }
                         continue;
@@ -971,6 +1221,10 @@ fn main() {
                     };
                     held = None;
                     if let Some(sel) = app.cc {
+                        if dy > 0 && sel >= 2 {
+                            app.cc = None; // pushed back up, like iOS
+                            continue;
+                        }
                         let nsel = match (sel, dy, dx) {
                             (0, 1, _) => 1,
                             (1, -1, _) => 0,
@@ -988,7 +1242,43 @@ fn main() {
                         app.cc = Some(nsel);
                         continue;
                     }
+                    if let Some(sel) = app.widgets {
+                        let ns = match sel {
+                            0..=5 => {
+                                let (r, c) = (sel / 3, sel % 3);
+                                if dx > 0 && c == 2 {
+                                    app.widgets = None; // → Home
+                                    continue;
+                                }
+                                if dy > 0 && r == 1 {
+                                    6 + c
+                                } else {
+                                    let r = (r as i32 + dy).clamp(0, 1) as usize;
+                                    let c = (c as i32 + dx).clamp(0, 2) as usize;
+                                    r * 3 + c
+                                }
+                            }
+                            _ => {
+                                let c = sel - 6;
+                                if dy < 0 {
+                                    3 + c
+                                } else if dx > 0 && c == 2 {
+                                    app.widgets = None;
+                                    continue;
+                                } else {
+                                    6 + (c as i32 + dx).clamp(0, 2) as usize
+                                }
+                            }
+                        };
+                        app.widgets = Some(ns);
+                        continue;
+                    }
                     if let Some(lib) = app.lib.as_mut() {
+                        if lib.open.is_none() && dx < 0 && lib.sel % LIB_COLS == 0 {
+                            app.lib = None; // ← Home
+                            app.zone = Zone::Music;
+                            continue;
+                        }
                         match lib.open {
                             None => {
                                 let n = lib.cats.len() as i32;
@@ -1010,7 +1300,12 @@ fn main() {
                     if app.stack.is_empty() {
                         match app.zone {
                             Zone::Menu => {
-                                if dy < 0 && app.menu_sel > 0 {
+                                if dx < 0 {
+                                    app.widgets = Some(0); // ← Widgets page
+                                }
+                                if dy < 0 && app.menu_sel == 0 {
+                                    app.cc = Some(0); // pull down Control Centre
+                                } else if dy < 0 && app.menu_sel > 0 {
                                     app.menu_sel -= 1;
                                 } else if dy > 0 {
                                     if app.menu_sel + 1 < MENU.len() {
@@ -1028,6 +1323,12 @@ fn main() {
                                 if dx < 0 {
                                     app.zone = Zone::Menu;
                                 }
+                                if dx > 0 {
+                                    app.act(Act::Apps); // → App Library
+                                }
+                                if dy < 0 {
+                                    app.cc = Some(0);
+                                }
                                 if dy > 0 {
                                     app.above = Zone::Music;
                                     app.zone = Zone::Dock;
@@ -1035,11 +1336,19 @@ fn main() {
                             }
                             Zone::Dock => {
                                 let n = app.dock.len();
-                                if dx < 0 && app.dock_sel > 0 {
-                                    app.dock_sel -= 1;
+                                if dx < 0 {
+                                    if app.dock_sel > 0 {
+                                        app.dock_sel -= 1;
+                                    } else {
+                                        app.widgets = Some(0);
+                                    }
                                 }
-                                if dx > 0 && app.dock_sel + 1 < n {
-                                    app.dock_sel += 1;
+                                if dx > 0 {
+                                    if app.dock_sel + 1 < n {
+                                        app.dock_sel += 1;
+                                    } else {
+                                        app.act(Act::Apps);
+                                    }
                                 }
                                 if dy < 0 {
                                     app.zone = app.above;
@@ -1091,6 +1400,11 @@ fn main() {
             }
             app.music = ns;
         }
+        if last_stats.elapsed() > Duration::from_secs(5) {
+            last_stats = Instant::now();
+            app.stats = Stats::read();
+            dirty |= app.widgets.is_some();
+        }
 
         if !screen_on {
             continue;
@@ -1109,7 +1423,9 @@ fn main() {
         }
         dirty = false;
         last_draw = Instant::now();
-        if app.lib.is_some() {
+        if let Some(sel) = app.widgets {
+            draw_widgets_page(&mut g, &mut app, sel);
+        } else if app.lib.is_some() {
             draw_library(&mut g, &mut app);
         } else if app.stack.is_empty() {
             draw_home(&mut g, &mut app);
