@@ -309,6 +309,18 @@ impl Gfx {
 
     // ---- icons (vector, drawn at centre cx, cy with size s)
 
+    /// Apple-style focus: a soft white halo plus a crisp white outline around a rounded rect.
+    pub fn focus(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        for (k, a) in [(10.0f32, 0x0cu32), (6.0, 0x14), (3.0, 0x22)] {
+            if let Some(p) = rrect(x - k, y - k, w + 2.0 * k, h + 2.0 * k, r + k) {
+                self.px.fill_path(&p, &paint(a << 24 | 0xffffff), FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        if let Some(p) = rrect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, r + 2.0) {
+            self.px.stroke_path(&p, &paint(0xf2ffffff), &Stroke { width: 3.0, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
     fn fill_path(&mut self, pb: PathBuilder, argb: u32) {
         if let Some(p) = pb.finish() {
             self.px.fill_path(&p, &paint(argb), FillRule::Winding, Transform::identity(), None);

@@ -71,7 +71,9 @@ impl Sys {
         (pct, chg)
     }
     pub fn wifi(&self) -> bool {
-        std::fs::read_to_string("/proc/net/wireless").map(|s| s.lines().count() > 2).unwrap_or(false)
+        // connected = wlan0 is up with a carrier (the Brick has no /proc/net/wireless)
+        let rd = |f: &str| std::fs::read_to_string(format!("/sys/class/net/wlan0/{f}")).unwrap_or_default();
+        rd("operstate").trim() == "up" && rd("carrier").trim() == "1"
     }
     /// Keep the CPU moderate: enough for FLAC decode + UI.
     pub fn cpu(&self, min_khz: u32, max_khz: u32) {

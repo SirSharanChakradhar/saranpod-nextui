@@ -97,11 +97,11 @@ impl ListState {
 }
 
 pub fn status(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32) {
-    g.text(F::Semi, 24.0, &crate::clock(), x0, 52.0, FG, Align::Left);
+    g.text(F::Semi, 28.0, &crate::clock(), x0, 54.0, FG, Align::Left);
     let (pct, chg) = sys.battery();
     g.battery(x1 - 44.0, 44.0, pct, chg, FG);
     let ps = format!("{pct}%");
-    g.text(F::Semi, 19.0, &ps, x1 - 52.0, 51.0, FG, Align::Right);
+    g.text(F::Semi, 22.0, &ps, x1 - 52.0, 53.0, FG, Align::Right);
     let pw = g.fonts.width(F::Semi, 19.0, &ps);
     g.wifi(x1 - 52.0 - pw - 26.0, 44.0, sys.wifi(), FG);
 }
@@ -115,10 +115,10 @@ pub fn header(g: &mut Gfx, title: &str, crumb: &str, back: bool, accent: u32, co
     }
     let t = g.fit(F::Bold, 46.0, title, W as f32 - 48.0 - hx);
     g.text(F::Bold, 46.0, &t, hx, 124.0, FG, Align::Left);
-    let c = g.fit(F::Semi, 21.0, crumb, 600.0);
-    let w = g.text(if back { F::Semi } else { F::Med }, 21.0, &c, hx, 156.0, if back { accent } else { DIM }, Align::Left);
+    let c = g.fit(F::Semi, 24.0, crumb, 600.0);
+    let w = g.text(if back { F::Semi } else { F::Med }, 24.0, &c, hx, 157.0, if back { accent } else { DIM }, Align::Left);
     if let Some(n) = count {
-        g.text(F::Med, 21.0, &format!("   ·   {n} item{}", if n == 1 { "" } else { "s" }), hx + w, 156.0, DIM, Align::Left);
+        g.text(F::Med, 24.0, &format!("   ·   {n} item{}", if n == 1 { "" } else { "s" }), hx + w, 156.0, DIM, Align::Left);
     }
 }
 
@@ -135,11 +135,11 @@ pub fn collection_panel(g: &mut Gfx, title: &str, back: &str, accent: u32, cover
         }
     }
     let tx = lx + lw / 2.0;
-    let t = g.fit(F::Bold, 28.0, title, lw);
-    g.text(F::Bold, 28.0, &t, tx, cy + cs + 46.0, FG, Align::Center);
-    let b = g.fit(F::Semi, 22.0, back, lw);
-    g.text(F::Semi, 22.0, &b, tx, cy + cs + 80.0, accent, Align::Center);
-    g.text(F::Med, 19.0, &format!("{count} song{}", if count == 1 { "" } else { "s" }), tx, cy + cs + 110.0, DIM, Align::Center);
+    let t = g.fit(F::Bold, 31.0, title, lw);
+    g.text(F::Bold, 31.0, &t, tx, cy + cs + 46.0, FG, Align::Center);
+    let b = g.fit(F::Semi, 24.0, back, lw);
+    g.text(F::Semi, 24.0, &b, tx, cy + cs + 80.0, accent, Align::Center);
+    g.text(F::Med, 22.0, &format!("{count} song{}", if count == 1 { "" } else { "s" }), tx, cy + cs + 110.0, DIM, Align::Center);
     let top = 92.0;
     (lx + lw + 20.0, top - 8.0, W as f32 - EDGE - (lx + lw + 20.0), ROWS as f32 * 78.0 + 16.0)
 }
@@ -222,13 +222,13 @@ pub fn list(g: &mut Gfx, accent: u32, rows: &[Row], st: &mut ListState, card: (f
             Icon::Playing => g.glyph("now", ix, cyr, 26.0, accent),
         }
         if r.sub.is_empty() {
-            let t = g.fit(F::Semi, 29.0, &r.title, text_w);
-            g.text(F::Semi, 29.0, &t, text_x, cyr + 10.0, FG, Align::Left);
+            let t = g.fit(F::Semi, 32.0, &r.title, text_w);
+            g.text(F::Semi, 32.0, &t, text_x, cyr + 11.0, FG, Align::Left);
         } else {
-            let t = g.fit(F::Semi, 26.0, &r.title, text_w);
-            g.text(F::Semi, 26.0, &t, text_x, cyr - 2.0, FG, Align::Left);
-            let s = g.fit(F::Med, 21.0, &r.sub, text_w);
-            g.text(F::Med, 21.0, &s, text_x, cyr + 25.0, DIM, Align::Left);
+            let t = g.fit(F::Semi, 29.0, &r.title, text_w);
+            g.text(F::Semi, 29.0, &t, text_x, cyr - 3.0, FG, Align::Left);
+            let s = g.fit(F::Med, 23.0, &r.sub, text_w);
+            g.text(F::Med, 23.0, &s, text_x, cyr + 25.0, DIM, Align::Left);
         }
         if r.heart {
             g.heart(cx0 + cw - (if r.chevron { 78.0 } else { 46.0 }), cyr, 20.0, accent);
@@ -254,14 +254,14 @@ pub fn hints(g: &mut Gfx, left: &[(&str, &str)], right: &[(&str, &str)]) {
     let draw = |g: &mut Gfx, items: &[(&str, &str)], mut x: f32, rtl: bool| {
         let items: Vec<_> = if rtl { items.iter().rev().collect() } else { items.iter().collect() };
         for (k, label) in items {
-            let kw = g.fonts.width(F::Bold, 15.0, k).max(14.0) + 16.0;
-            let lw = g.fonts.width(F::Semi, 18.0, label);
+            let kw = g.fonts.width(F::Bold, 17.0, k).max(16.0) + 18.0;
+            let lw = g.fonts.width(F::Semi, 21.0, label);
             let w = kw + lw + 22.0;
             let bx = if rtl { x - w } else { x };
             g.pill(bx, y - 18.0, w, 36.0, 18.0, 0x66000000);
             g.pill(bx + 5.0, y - 13.0, kw, 26.0, 13.0, 0xe6ffffff);
-            g.text(F::Bold, 15.0, k, bx + 5.0 + kw / 2.0, y + 5.5, 0xff111114, Align::Center);
-            g.text(F::Semi, 18.0, label, bx + kw + 13.0, y + 6.5, FG, Align::Left);
+            g.text(F::Bold, 17.0, k, bx + 5.0 + kw / 2.0, y + 6.0, 0xff111114, Align::Center);
+            g.text(F::Semi, 21.0, label, bx + kw + 13.0, y + 7.5, FG, Align::Left);
             x = if rtl { bx - 10.0 } else { bx + w + 10.0 };
         }
     };
@@ -272,7 +272,7 @@ pub fn hints(g: &mut Gfx, left: &[(&str, &str)], right: &[(&str, &str)]) {
 pub fn toast(g: &mut Gfx, s: &str) {
     let w = g.fonts.width(F::Semi, 22.0, s) + 48.0;
     g.glass(W as f32 / 2.0 - w / 2.0, 70.0, w, 52.0, 26.0);
-    g.text(F::Semi, 22.0, s, W as f32 / 2.0, 104.0, FG, Align::Center);
+    g.text(F::Semi, 25.0, s, W as f32 / 2.0, 104.0, FG, Align::Center);
 }
 
 /// Wallpaper backdrop, or SaranPod's dark glow when there is none.

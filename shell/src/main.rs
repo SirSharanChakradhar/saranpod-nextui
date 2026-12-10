@@ -25,7 +25,6 @@ const B_MENU: u8 = 8;
 
 const DATA: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod";
 const MUSIC_PAK: &str = "/mnt/SDCARD/Tools/tg5040/SaranPod Music.pak";
-const RAIL_W: f32 = 98.0;
 
 // ---------------------------------------------------------------- settings
 
@@ -190,6 +189,44 @@ fn apps() -> Vec<(String, String)> {
     v
 }
 
+// ---------------------------------------------------------------- App Library (iOS style)
+
+/// App Library categories: Tool paks are sorted into these by name; the rest go in "Other".
+const CATS: [(&str, &[&str]); 6] = [
+    ("Music & Media", &["ClassicPod", "Music Player", "Navidrome", "Plex Music", "UIPod", "Media Player", "Gallery", "Immich Sync", "Moonlight", "Kodi"]),
+    ("Games", &["Game Tracker", "Brick Controller", "PortMaster", "RetroArch", "PPSSPP"]),
+    ("Customise", &["Aesthetics", "Bootlogo", "Fontleroy", "LED'oh!", "LedControl", "Shaper", "Remove Loading"]),
+    ("Utilities", &["Files", "Clock", "Battery", "Tuner", "Input", "Speed", "Swap", "MeshClient"]),
+    ("Developer", &["Developer", "NativeSSH", "SSH Server", "Remote Terminal", "Terminal"]),
+    ("System", &["Settings", "Pak Store", "Updater"]),
+];
+
+type AppEntry = (String, String); // (name, launch.sh)
+
+fn library() -> Vec<(String, Vec<AppEntry>)> {
+    let all = apps();
+    let mut out: Vec<(String, Vec<AppEntry>)> = CATS.iter().map(|(c, _)| (c.to_string(), vec![])).collect();
+    let mut other = vec![];
+    for a in all {
+        match CATS.iter().position(|(_, names)| names.contains(&a.0.as_str())) {
+            Some(i) => out[i].1.push(a),
+            None => other.push(a),
+        }
+    }
+    out.push(("Other".into(), other));
+    out.retain(|c| !c.1.is_empty());
+    out
+}
+
+struct Lib {
+    cats: Vec<(String, Vec<AppEntry>)>,
+    sel: usize,
+    open: Option<(usize, usize)>, // (category, app)
+}
+
+const LIB_COLS: usize = 4;
+const GRID_COLS: usize = 5;
+
 // ---------------------------------------------------------------- screens
 
 #[derive(Clone, PartialEq)]
@@ -200,7 +237,6 @@ enum Act {
     Apps,
     Music,
     NowPlaying,
-    Control,
     Settings,
     Restart,
     PowerOff,
@@ -209,11 +245,9 @@ enum Act {
 
 #[derive(Clone)]
 enum Item {
-    Act(Act),
     Rom(Rom),
     System(String),
     Collection(String),
-    App(String, String),
     Setting(&'static str),
 }
 
@@ -234,26 +268,35 @@ enum Zone {
 }
 
 // (title, fallback glyph, action, Cuscon icon in res/icons/ui)
-const MENU: [(&str, &str, Act, &str); 8] = [
+const MENU: [(&str, &str, Act, &str); 6] = [
     ("Recently Played", "recent", Act::Recent, "recent"),
     ("Collections", "playlist", Act::Collections, "collections"),
     ("Games", "games", Act::Games, "games"),
     ("Apps", "apps", Act::Apps, "apps"),
     ("Music", "note", Act::Music, "music"),
     ("Settings", "gear", Act::Settings, "settings"),
-    ("Restart", "restart", Act::Restart, "restart"),
-    ("Power Off", "power", Act::PowerOff, "power"),
 ];
-const DOCK: [(&str, &str, Act, &str); 4] = [
-    ("Music", "note", Act::Music, "music"),
-    ("Games", "games", Act::Games, "games"),
-    ("Apps", "apps", Act::Apps, "apps"),
-    ("Control Centre", "sliders", Act::Control, "control"),
+
+/// Dock: apps only, like the iPhone. (label, pak name, icon kind, icon name)
+const DOCK: [(&str, &str, &str, &str); 5] = [
+    ("Music", "SaranPod Music", "ui", "music"),
+    ("Files", "Files", "app", "Files"),
+    ("Pak Store", "Pak Store", "app", "Pak Store"),
+    ("Settings", "Settings", "app", "Settings"),
+    ("Terminal", "Terminal", "app", "Terminal"),
 ];
+
+fn dock_apps() -> Vec<usize> {
+    (0..DOCK.len()).filter(|&i| i == 0 || std::path::Path::new(&format!("{SD}/Tools/tg5040/{}.pak/launch.sh", DOCK[i].1)).exists()).collect()
+}
 
 /// Cuscon icon bundled in the pak (res/icons/<kind>/<name>.png), if present.
 fn cus(app: &mut App, kind: &str, name: &str) -> Option<Pixmap> {
     app.theme.file(&format!("res/icons/{kind}/{name}.png"), 144)
+}
+
+fn app_icon(app: &mut App, name: &str) -> Option<Pixmap> {
+    cus(app, "app", name).or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), name))
 }
 
 struct App {
@@ -261,13 +304,17 @@ struct App {
     theme: Theme,
     cfg: Cfg,
     stack: Vec<Screen>,
+    lib: Option<Lib>,
     zone: Zone,
+    above: Zone, // zone to go back to from the dock
     menu_sel: usize,
     dock_sel: usize,
+    dock: Vec<usize>,
     music: State,
     art_path: String,
     art: Option<Pixmap>,
-    cc: Option<usize>, // Control Centre open, selected slider
+    art_bg: Option<Pixmap>, // blurred cover, fills the music widget
+    cc: Option<usize>, // Control Centre open: 0 volume, 1 brightness, 2 restart, 3 power off
     toast: Option<(String, Instant)>,
     quit: bool,
 }
@@ -288,6 +335,10 @@ impl App {
         }
         let _ = std::fs::write("/tmp/next", cmd);
         self.quit = true;
+    }
+
+    fn launch_pak(&mut self, name: &str) {
+        self.launch(format!("'{SD}/Tools/tg5040/{name}.pak/launch.sh'"));
     }
 
     fn launch_rom(&mut self, r: &Rom) {
@@ -324,13 +375,9 @@ impl App {
                 let items = systems().into_iter().map(|(s, _)| Item::System(s)).collect();
                 self.push("Games", "‹ Home", items, Some(format!("{SD}/Roms")), true);
             }
-            Act::Apps => {
-                let items = apps().into_iter().map(|(n, p)| Item::App(n, p)).collect();
-                self.push("Apps", "‹ Home", items, Some(format!("{SD}/Tools/tg5040")), false);
-            }
+            Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None }),
             Act::Music => self.open_music(false),
             Act::NowPlaying => self.open_music(true),
-            Act::Control => self.cc = Some(0),
             Act::Settings => {
                 let items = vec![Item::Setting("accent"), Item::Setting("wallpaper"), Item::Setting("nextui"), Item::Setting("about")];
                 self.push("Settings", "‹ Home", items, None, false);
@@ -347,11 +394,19 @@ impl App {
         }
     }
 
+    fn activate_dock(&mut self) {
+        let Some(&i) = self.dock.get(self.dock_sel) else { return };
+        if i == 0 {
+            self.open_music(false);
+        } else {
+            self.launch_pak(DOCK[i].1);
+        }
+    }
+
     fn activate(&mut self) {
         let Some(s) = self.stack.last() else { return };
         let Some(it) = s.items.get(s.st.sel).cloned() else { return };
         match it {
-            Item::Act(a) => self.act(a),
             Item::Rom(r) => self.launch_rom(&r),
             Item::System(sys) => {
                 let items: Vec<Item> = roms(&sys).into_iter().map(Item::Rom).collect();
@@ -362,7 +417,6 @@ impl App {
                 let items = collection(&c).into_iter().map(Item::Rom).collect();
                 self.push(&c, "‹ Collections", items, None, false);
             }
-            Item::App(_, path) => self.launch(format!("'{path}'")),
             Item::Setting(k) => match k {
                 "accent" => {
                     self.cfg.follow_theme = !self.cfg.follow_theme;
@@ -392,8 +446,24 @@ fn wallpaper(app: &mut App, folder: Option<&str>) -> Option<Pixmap> {
     }
 }
 
-/// The home screen: menu widget, XL music widget, battery + calendar widgets, and the
-/// iPhone Duo style dock rail on the right.
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// App icon (Cuscon / theme / letter tile) of size `s` with its top-left at (x, y).
+fn draw_app_icon(g: &mut Gfx, app: &mut App, kind: &str, name: &str, x: f32, y: f32, s: f32) {
+    let img = if kind == "ui" { cus(app, "ui", name) } else { app_icon(app, name) };
+    match img {
+        Some(img) => g.image(&img, x, y, s, s, 0.0, 1.0),
+        None => {
+            g.pill(x, y, s, s, s * 0.24, 0xff3a3a40);
+            let l: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            g.text(F::Bold, s * 0.46, &l, x + s / 2.0, y + s * 0.66, 0xffffffff, Align::Center);
+        }
+    }
+}
+
+/// The home screen: menu widget, music widget, battery + calendar widgets, and an
+/// iPhone style dock of apps along the bottom.
 fn draw_home(g: &mut Gfx, app: &mut App) {
     let accent = app.theme.accent;
     let wp = wallpaper(app, None);
@@ -402,141 +472,147 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     } else {
         wd::backdrop(g, wp.as_ref(), accent, 0x40000000);
     }
-
-    // ---- rail
-    let rx = W as f32 - RAIL_W - 16.0;
-    g.glass(rx, 16.0, RAIL_W, H as f32 - 32.0, RAIL_W / 2.0);
-    let cx = rx + RAIL_W / 2.0;
-    g.text(F::Bold, 30.0, &saranpod_ui::clock(), cx, 76.0, 0xffffffff, Align::Center);
-    let n = DOCK.len();
-    let gap = 112.0;
-    let y0 = H as f32 / 2.0 - gap * (n as f32 - 1.0) / 2.0;
-    for (i, (_, glyph, _, icon)) in DOCK.iter().enumerate() {
-        let y = y0 + i as f32 * gap;
-        let on = app.zone == Zone::Dock && app.dock_sel == i;
-        match cus(app, "ui", icon) {
-            Some(img) => {
-                if on {
-                    g.circle(cx, y, 44.0, (accent & 0x00ffffff) | 0xcc000000);
-                }
-                let s = if on { 72.0 } else { 62.0 };
-                g.image(&img, cx - s / 2.0, y - s / 2.0, s, s, 0.0, 1.0);
-            }
-            None => {
-                g.circle(cx, y, 34.0, if on { accent } else { 0x26ffffff });
-                g.glyph(glyph, cx, y, 32.0, if on { 0xffffffff } else { 0xe6ffffff });
-            }
-        }
-    }
-    if app.zone == Zone::Dock {
-        // label chip to the left of the rail
-        let (label, _, _, _) = DOCK[app.dock_sel];
-        let y = y0 + app.dock_sel as f32 * gap;
-        let w = g.fonts.width(F::Semi, 20.0, label) + 32.0;
-        g.glass(rx - w - 12.0, y - 22.0, w, 44.0, 22.0);
-        g.text(F::Semi, 20.0, label, rx - 12.0 - w / 2.0, y + 7.0, 0xffffffff, Align::Center);
-    }
-    let (pct, chg) = app.sys.battery();
-    g.battery(cx - 22.0, H as f32 - 64.0, pct, chg, 0xffffffff);
-    g.wifi(cx, H as f32 - 112.0, app.sys.wifi(), 0xffffffff);
+    wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
+    let (wd_, d, mo) = saranpod_ui::date();
 
     // ---- menu widget
-    let (mx, my, mw, mh) = (32.0f32, 32.0f32, 380.0f32, H as f32 - 64.0);
+    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
     g.glass(mx, my, mw, mh, 40.0);
-    g.text(F::Bold, 34.0, "SaranPod", mx + 30.0, my + 58.0, 0xffffffff, Align::Left);
-    let (wd_, d, mo) = saranpod_ui::date();
-    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    g.text(F::Med, 19.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), mx + 30.0, my + 88.0, 0x99ffffff, Align::Left);
-    let rh = 66.0;
-    let ry0 = my + 112.0;
+    g.text(F::Bold, 40.0, "SaranPod", mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
+    g.text(F::Med, 23.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), mx + 30.0, my + 96.0, 0x99ffffff, Align::Left);
+    let rh = 70.0;
+    let ry0 = my + 116.0;
     for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
         let y = ry0 + i as f32 * rh;
         let on = app.zone == Zone::Menu && app.menu_sel == i;
         if on {
-            g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, (rh - 8.0) / 2.0, 0x2effffff);
+            g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, (rh - 8.0) / 2.0, 0x33ffffff);
         }
         match cus(app, "ui", icon) {
-            Some(img) => g.image(&img, mx + 30.0, y + rh / 2.0 - 22.0, 44.0, 44.0, 0.0, 1.0),
-            None => g.glyph(glyph, mx + 52.0, y + rh / 2.0, 28.0, accent),
+            Some(img) => g.image(&img, mx + 28.0, y + rh / 2.0 - 25.0, 50.0, 50.0, 0.0, 1.0),
+            None => g.glyph(glyph, mx + 53.0, y + rh / 2.0, 30.0, accent),
         }
-        g.text(F::Semi, 26.0, t, mx + 90.0, y + rh / 2.0 + 9.0, 0xffffffff, Align::Left);
+        g.text(F::Semi, 30.0, t, mx + 96.0, y + rh / 2.0 + 10.0, 0xffffffff, Align::Left);
         if on {
             g.chevron(mx + mw - 40.0, y + rh / 2.0, 0xffffffff);
         }
     }
 
-    // ---- XL music widget
-    let (ux, uy) = (mx + mw + 20.0, 32.0f32);
-    let uw = rx - 20.0 - ux;
-    let uh = 430.0;
-    let on = app.zone == Zone::Music;
-    if on {
-        g.pill(ux - 4.0, uy - 4.0, uw + 8.0, uh + 8.0, 44.0, (accent & 0x00ffffff) | 0xcc000000);
+    // ---- music widget (medium, horizontal)
+    let (ux, uy) = (mx + mw + 20.0, my);
+    let uw = W as f32 - 32.0 - ux;
+    let uh = 320.0;
+    if app.zone == Zone::Music {
+        g.focus(ux, uy, uw, uh, 40.0);
     }
-    g.glass(ux, uy, uw, uh, 40.0);
+    match app.art_bg.clone().filter(|_| app.music.song.is_some()) {
+        Some(bg) => {
+            g.shadow(ux, uy, uw, uh, 40.0, 2.0);
+            g.image(&bg, ux, uy, uw, uh, 40.0, 1.0);
+            g.pill(ux, uy, uw, uh, 40.0, 0x33000000);
+        }
+        None => g.glass(ux, uy, uw, uh, 40.0),
+    }
     let st = app.music.clone();
     match st.song.clone() {
         Some(sg) => {
-            let cs = 230.0;
-            let (ax, ay) = (ux + (uw - cs) / 2.0, uy + 24.0);
-            g.shadow(ax, ay, cs, cs, 22.0, 1.5);
+            let cs = 176.0;
+            let (ax, ay) = (ux + 26.0, uy + 26.0);
+            g.shadow(ax, ay, cs, cs, 20.0, 1.5);
             match app.art.clone() {
-                Some(img) => g.image(&img, ax, ay, cs, cs, 22.0, 1.0),
+                Some(img) => g.image(&img, ax, ay, cs, cs, 20.0, 1.0),
                 None => {
-                    g.pill(ax, ay, cs, cs, 22.0, 0x33ffffff);
-                    g.note(ax + cs / 2.0, ay + cs / 2.0, 80.0, 0x80ffffff);
+                    g.pill(ax, ay, cs, cs, 20.0, 0x33ffffff);
+                    g.note(ax + cs / 2.0, ay + cs / 2.0, 70.0, 0x80ffffff);
                 }
             }
-            let t = g.fit(F::Bold, 26.0, &sg.title, uw - 48.0);
-            g.text(F::Bold, 26.0, &t, ux + uw / 2.0, ay + cs + 40.0, 0xffffffff, Align::Center);
-            let a = g.fit(F::Semi, 20.0, &sg.artist, uw - 48.0);
-            g.text(F::Semi, 20.0, &a, ux + uw / 2.0, ay + cs + 68.0, 0xb3ffffff, Align::Center);
-            let dur = st.duration.max(1.0);
-            let (px, pw, py) = (ux + 32.0, uw - 64.0, ay + cs + 90.0);
-            g.pill(px, py, pw, 6.0, 3.0, 0x33ffffff);
-            g.pill(px, py, (pw * st.position.min(dur) / dur).max(6.0), 6.0, 3.0, 0xe6ffffff);
-            g.text(F::Med, 15.0, &mmss(st.position), px, py + 24.0, 0x99ffffff, Align::Left);
-            g.text(F::Med, 15.0, &format!("-{}", mmss(dur - st.position)), px + pw, py + 24.0, 0x99ffffff, Align::Right);
-            let cy = py + 46.0;
-            let c = ux + uw / 2.0;
-            g.skip(c - 80.0, cy, 30.0, 0xffffffff, false);
-            if st.playing {
-                g.pause(c, cy, 36.0, 0xffffffff);
-            } else {
-                g.play(c + 3.0, cy, 38.0, 0xffffffff);
+            let tx = ax + cs + 22.0;
+            let tw = ux + uw - 24.0 - tx;
+            g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, tx, ay + 22.0, accent, Align::Left);
+            let t = g.fit(F::Bold, 30.0, &sg.title, tw);
+            g.text(F::Bold, 30.0, &t, tx, ay + 68.0, 0xffffffff, Align::Left);
+            let a = g.fit(F::Semi, 24.0, &sg.artist, tw);
+            g.text(F::Semi, 24.0, &a, tx, ay + 102.0, 0xb3ffffff, Align::Left);
+            if !sg.album.is_empty() && sg.album != sg.title {
+                let al = g.fit(F::Med, 21.0, &sg.album, tw);
+                g.text(F::Med, 21.0, &al, tx, ay + 134.0, 0x80ffffff, Align::Left);
             }
-            g.skip(c + 80.0, cy, 30.0, 0xffffffff, true);
+            let dur = st.duration.max(1.0);
+            let (px, pw, py) = (ux + 26.0, uw - 52.0, uy + uh - 98.0);
+            g.pill(px, py, pw, 7.0, 3.5, 0x33ffffff);
+            g.pill(px, py, (pw * st.position.min(dur) / dur).max(7.0), 7.0, 3.5, 0xe6ffffff);
+            g.text(F::Med, 19.0, &mmss(st.position), px, py + 30.0, 0x99ffffff, Align::Left);
+            g.text(F::Med, 19.0, &format!("-{}", mmss(dur - st.position)), px + pw, py + 30.0, 0x99ffffff, Align::Right);
+            let cy = uy + uh - 40.0;
+            let c = ux + uw / 2.0;
+            // big cream play button + frosted round skip buttons
+            g.circle(c - 100.0, cy, 28.0, 0x33ffffff);
+            g.skip(c - 100.0, cy, 26.0, 0xffffffff, false);
+            g.circle(c, cy, 36.0, 0xfff4efe6);
+            if st.playing {
+                g.pause(c, cy, 30.0, 0xff1c1c20);
+            } else {
+                g.play(c + 3.0, cy, 32.0, 0xff1c1c20);
+            }
+            g.circle(c + 100.0, cy, 28.0, 0x33ffffff);
+            g.skip(c + 100.0, cy, 26.0, 0xffffffff, true);
         }
         None => {
-            g.note(ux + uw / 2.0, uy + 150.0, 110.0, 0x66ffffff);
-            g.text(F::Bold, 28.0, "Not Playing", ux + uw / 2.0, uy + 280.0, 0xffffffff, Align::Center);
-            g.text(F::Med, 20.0, "Press A to open Music", ux + uw / 2.0, uy + 314.0, 0x99ffffff, Align::Center);
+            g.note(ux + uw / 2.0, uy + 110.0, 100.0, 0x66ffffff);
+            g.text(F::Bold, 32.0, "Not Playing", ux + uw / 2.0, uy + 222.0, 0xffffffff, Align::Center);
+            g.text(F::Med, 23.0, "Press A to open Music", ux + uw / 2.0, uy + 258.0, 0x99ffffff, Align::Center);
         }
     }
 
     // ---- small widgets: battery ring + calendar
     let sy = uy + uh + 20.0;
-    let sh = H as f32 - 32.0 - sy;
+    let sh = my + mh - sy;
     let sw = (uw - 20.0) / 2.0;
     g.glass(ux, sy, sw, sh, 36.0);
-    let (bcx, bcy, br) = (ux + sw / 2.0, sy + sh / 2.0 - 12.0, 66.0);
+    let (pct, chg) = app.sys.battery();
+    let (bcx, bcy, br) = (ux + sw / 2.0, sy + sh / 2.0 - 14.0, 58.0);
     g.arc(bcx, bcy, br, 0.0, std::f32::consts::TAU, 12.0, 0x33ffffff);
-    let col = if chg { 0xff34c759 } else if pct <= 20 { 0xffff3b30 } else { 0xff34c759 };
+    let col = if pct <= 20 && !chg { 0xffff3b30 } else { 0xff34c759 };
     g.arc(bcx, bcy, br, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * pct.min(100) as f32 / 100.0, 12.0, col);
     g.text(F::Bold, 34.0, &format!("{pct}%"), bcx, bcy + 12.0, 0xffffffff, Align::Center);
-    g.text(F::Med, 17.0, if chg { "Charging" } else { "Brick" }, bcx, sy + sh - 22.0, 0x99ffffff, Align::Center);
+    g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, bcx, sy + sh - 18.0, 0x99ffffff, Align::Center);
 
     let kx = ux + sw + 20.0;
     g.glass(kx, sy, sw, sh, 36.0);
-    g.text(F::Semi, 20.0, &DAYS[wd_ as usize % 7].to_uppercase(), kx + sw / 2.0, sy + 50.0, accent, Align::Center);
-    g.text(F::Bold, 92.0, &d.to_string(), kx + sw / 2.0, sy + 150.0, 0xffffffff, Align::Center);
-    g.text(F::Med, 18.0, MONTHS[mo as usize % 12], kx + sw / 2.0, sy + sh - 22.0, 0x99ffffff, Align::Center);
+    g.text(F::Semi, 22.0, &DAYS[wd_ as usize % 7].to_uppercase(), kx + sw / 2.0, sy + 44.0, accent, Align::Center);
+    g.text(F::Bold, 86.0, &d.to_string(), kx + sw / 2.0, sy + 134.0, 0xffffffff, Align::Center);
+    g.text(F::Med, 20.0, MONTHS[mo as usize % 12], kx + sw / 2.0, sy + sh - 18.0, 0x99ffffff, Align::Center);
+
+    // ---- dock (apps only)
+    let n = app.dock.len();
+    let (isz, gap) = (84.0f32, 26.0f32);
+    let dw = n as f32 * isz + (n as f32 - 1.0) * gap + 48.0;
+    let (dx, dy, dh) = (W as f32 / 2.0 - dw / 2.0, 628.0f32, 120.0f32);
+    g.glass(dx, dy, dw, dh, 44.0);
+    for k in 0..n {
+        let i = app.dock[k];
+        let on = app.zone == Zone::Dock && app.dock_sel == k;
+        let x = dx + 24.0 + k as f32 * (isz + gap);
+        let y = dy + (dh - isz) / 2.0;
+        if on {
+            g.pill(x - 8.0, y - 8.0, isz + 16.0, isz + 16.0, 28.0, 0x40ffffff);
+        }
+        let (_, _, kind, icon) = DOCK[i];
+        draw_app_icon(g, app, kind, icon, x, y, isz);
+    }
+    if app.zone == Zone::Dock {
+        if let Some(&i) = app.dock.get(app.dock_sel) {
+            let label = DOCK[i].0;
+            let cx = dx + 24.0 + app.dock_sel as f32 * (isz + gap) + isz / 2.0;
+            let w = g.fonts.width(F::Semi, 21.0, label) + 30.0;
+            g.pill(cx - w / 2.0, dy - 48.0, w, 38.0, 19.0, 0xe6202024);
+            g.text(F::Semi, 21.0, label, cx, dy - 22.0, 0xffffffff, Align::Center);
+        }
+    }
 }
 
 fn item_row(app: &mut App, it: &Item) -> wd::Row {
     match it {
-        Item::Act(_) => wd::Row::new(Icon::None, ""),
         Item::Rom(r) => {
             let icon = match app.theme.icon(&format!("{SD}/Roms"), &r.system) {
                 Some(img) => Icon::Image(img, 10.0),
@@ -555,18 +631,11 @@ fn item_row(app: &mut App, it: &Item) -> wd::Row {
             wd::Row::new(icon, title).sub(if n == 0 { "No games yet".into() } else { format!("{n} game{}", if n == 1 { "" } else { "s" }) }).chevron(true)
         }
         Item::Collection(c) => wd::Row::new(Icon::Glyph("playlist"), c.clone()).chevron(true),
-        Item::App(n, _) => {
-            let icon = match cus(app, "app", n).or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), n)) {
-                Some(img) => Icon::Image(img, 0.0),
-                None => Icon::Letter(n.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
-            };
-            wd::Row::new(icon, n.clone())
-        }
         Item::Setting(k) => match *k {
             "accent" => wd::Row::new(Icon::Glyph("palette"), "Accent colour").sub(if app.cfg.follow_theme { "From your NextUI theme" } else { "SaranPod red" }),
             "wallpaper" => wd::Row::new(Icon::Glyph("photo"), "Theme wallpaper").sub(if app.cfg.wallpaper { "On" } else { "Off — SaranPod glass" }),
             "nextui" => wd::Row::new(Icon::Glyph("games"), "Open NextUI menu").sub("Its settings, game switcher and tools").chevron(true),
-            _ => wd::Row::new(Icon::Glyph("info"), "SaranPod for NextUI").sub("Theme v0.2 · Music + theme share one design"),
+            _ => wd::Row::new(Icon::Glyph("info"), "SaranPod for NextUI").sub("Theme v0.3 · Music + theme share one design"),
         },
     }
 }
@@ -607,40 +676,112 @@ fn draw_screen(g: &mut Gfx, app: &mut App) {
     wd::hints(g, &[("MENU", "Home"), ("SELECT", "Control")], &[("B", "Back"), ("A", "Open")]);
 }
 
-/// Control Centre: volume, brightness, Wi-Fi + battery status.
+/// App Library: category folders (2×2 icon previews), or the icon grid of one category.
+fn draw_library(g: &mut Gfx, app: &mut App) {
+    let accent = app.theme.accent;
+    let wp = wallpaper(app, None);
+    wd::backdrop(g, wp.as_ref(), accent, 0x66000000);
+    wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
+    let lib = app.lib.as_ref().unwrap();
+    let cats = lib.cats.clone();
+    let (sel, open) = (lib.sel, lib.open);
+    let total: usize = cats.iter().map(|c| c.1.len()).sum();
+    match open {
+        None => {
+            wd::header(g, "App Library", "‹ Home", true, accent, None, Some(total));
+            let (tw, gap, rowh) = (210.0f32, 40.0f32, 270.0f32);
+            let x0 = (W as f32 - (LIB_COLS as f32 * tw + (LIB_COLS as f32 - 1.0) * gap)) / 2.0;
+            let first_row = (sel / LIB_COLS).saturating_sub(1);
+            for (i, (name, list)) in cats.iter().enumerate() {
+                let (r, c) = (i / LIB_COLS, i % LIB_COLS);
+                if r < first_row || r > first_row + 1 {
+                    continue;
+                }
+                let x = x0 + c as f32 * (tw + gap);
+                let y = 182.0 + (r - first_row) as f32 * rowh;
+                let on = i == sel;
+                if on {
+                    g.focus(x, y, tw, tw, 40.0);
+                }
+                g.glass(x, y, tw, tw, 40.0);
+                let (isz, pad) = (78.0f32, 18.0f32);
+                for (k, (an, _)) in list.iter().take(4).enumerate() {
+                    let ix = x + pad + (k % 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
+                    let iy = y + pad + (k / 2) as f32 * (isz + (tw - 2.0 * pad - 2.0 * isz));
+                    draw_app_icon(g, app, "app", an, ix, iy, isz);
+                }
+                let label = g.fit(F::Semi, 24.0, name, tw + 30.0);
+                g.text(F::Semi, 24.0, &label, x + tw / 2.0, y + tw + 34.0, if on { 0xffffffff } else { 0xccffffff }, Align::Center);
+            }
+            wd::hints(g, &[("MENU", "Home")], &[("B", "Back"), ("A", "Open")]);
+        }
+        Some((ci, ai)) => {
+            let (name, list) = &cats[ci];
+            wd::header(g, name, "‹ App Library", true, accent, None, Some(list.len()));
+            let cw = (W as f32 - 64.0) / GRID_COLS as f32;
+            let (isz, rowh) = (112.0f32, 178.0f32);
+            let first_row = (ai / GRID_COLS).saturating_sub(2);
+            for (i, (an, _)) in list.iter().enumerate() {
+                let (r, c) = (i / GRID_COLS, i % GRID_COLS);
+                if r < first_row || r > first_row + 2 {
+                    continue;
+                }
+                let cx = 32.0 + c as f32 * cw + cw / 2.0;
+                let y = 180.0 + (r - first_row) as f32 * rowh;
+                if i == ai {
+                    g.pill(cx - cw / 2.0 + 8.0, y - 10.0, cw - 16.0, rowh - 6.0, 30.0, 0x33ffffff);
+                }
+                draw_app_icon(g, app, "app", an, cx - isz / 2.0, y, isz);
+                let l = g.fit(F::Semi, 22.0, an, cw - 20.0);
+                g.text(F::Semi, 22.0, &l, cx, y + isz + 34.0, 0xffffffff, Align::Center);
+            }
+            wd::hints(g, &[("MENU", "Home")], &[("B", "Back"), ("A", "Open")]);
+        }
+    }
+}
+
+/// Control Centre: volume, brightness, Wi-Fi + battery, restart and power off.
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     g.rect(0.0, 0.0, W as f32, H as f32, 0x80000000);
-    let (x, y, w, h) = (W as f32 / 2.0 - 330.0, 96.0, 660.0, 560.0);
+    let (x, y, w, h) = (W as f32 / 2.0 - 340.0, 72.0, 680.0, 620.0);
     g.glass(x, y, w, h, 44.0);
-    g.text(F::Bold, 34.0, "Control Centre", x + 40.0, y + 64.0, 0xffffffff, Align::Left);
+    g.text(F::Bold, 36.0, "Control Centre", x + 40.0, y + 60.0, 0xffffffff, Align::Left);
     let accent = app.theme.accent;
     let sliders = [("Volume", "speaker", app.sys.volume() as f32 / 20.0), ("Brightness", "sun", app.sys.brightness() as f32 / 10.0)];
     for (i, (label, glyph, v)) in sliders.iter().enumerate() {
-        let sy = y + 110.0 + i as f32 * 130.0;
+        let sy = y + 96.0 + i as f32 * 120.0;
         let on = sel == i;
         g.pill(x + 30.0, sy, w - 60.0, 100.0, 50.0, if on { 0x40ffffff } else { 0x1fffffff });
         g.pill(x + 30.0, sy, ((w - 60.0) * v).max(100.0), 100.0, 50.0, if on { 0xf2ffffff } else { 0xccffffff });
         g.glyph(glyph, x + 80.0, sy + 50.0, 34.0, 0xff1c1c20);
-        g.text(F::Semi, 24.0, label, x + 120.0, sy + 58.0, 0xff1c1c20, Align::Left);
+        g.text(F::Semi, 27.0, label, x + 120.0, sy + 60.0, 0xff1c1c20, Align::Left);
         if on {
-            g.text(F::Bold, 24.0, &format!("{}%", (v * 100.0).round()), x + w - 60.0, sy + 58.0, if *v > 0.8 { 0xff1c1c20 } else { 0xffffffff }, Align::Right);
+            g.text(F::Bold, 27.0, &format!("{}%", (v * 100.0).round()), x + w - 64.0, sy + 60.0, if *v > 0.8 { 0xff1c1c20 } else { 0xffffffff }, Align::Right);
         }
     }
-    let ty = y + 380.0;
+    let ty = y + 340.0;
+    let tw = (w - 80.0) / 2.0;
     let wifi = app.sys.wifi();
     let (pct, chg) = app.sys.battery();
-    let tiles = [(if wifi { "Wi-Fi on" } else { "Wi-Fi off" }, "wifi", wifi), (if chg { "Charging" } else { "On battery" }, "bolt", chg)];
-    for (i, (label, glyph, onv)) in tiles.iter().enumerate() {
-        let tx = x + 30.0 + i as f32 * ((w - 80.0) / 2.0 + 20.0);
-        let tw = (w - 80.0) / 2.0;
+    let tiles = [(if wifi { "Wi-Fi on" } else { "Wi-Fi off" }, "wifi", wifi, String::from("Change in NextUI menu")), (if chg { "Charging" } else { "Battery" }, "bolt", chg, format!("{pct}%"))];
+    for (i, (label, glyph, onv, sub)) in tiles.iter().enumerate() {
+        let tx = x + 30.0 + i as f32 * (tw + 20.0);
         g.pill(tx, ty, tw, 100.0, 50.0, 0x1fffffff);
         g.circle(tx + 54.0, ty + 50.0, 32.0, if *onv { accent } else { 0x33ffffff });
         g.glyph(glyph, tx + 54.0, ty + 50.0, 30.0, 0xffffffff);
-        g.text(F::Semi, 22.0, label, tx + 100.0, ty + 44.0, 0xffffffff, Align::Left);
-        let sub = if i == 0 { String::from("Change in NextUI menu") } else { format!("{pct}%") };
-        g.text(F::Med, 17.0, &sub, tx + 100.0, ty + 70.0, 0x99ffffff, Align::Left);
+        g.text(F::Semi, 25.0, label, tx + 100.0, ty + 45.0, 0xffffffff, Align::Left);
+        g.text(F::Med, 19.0, sub, tx + 100.0, ty + 72.0, 0x99ffffff, Align::Left);
     }
-    wd::hints(g, &[("◀ ▶", "Adjust")], &[("B", "Close")]);
+    let by = y + 460.0;
+    for (k, (label, glyph)) in [("Restart", "restart"), ("Power Off", "power")].iter().enumerate() {
+        let bx = x + 30.0 + k as f32 * (tw + 20.0);
+        let on = sel == 2 + k;
+        g.pill(bx, by, tw, 100.0, 50.0, if on { 0xf2ffffff } else { 0x1fffffff });
+        let c = if on { 0xff1c1c20 } else { 0xffffffff };
+        g.glyph(glyph, bx + 56.0, by + 50.0, 34.0, if on { 0xff1c1c20 } else { accent });
+        g.text(F::Semi, 27.0, label, bx + 100.0, by + 60.0, c, Align::Left);
+    }
+    wd::hints(g, &[("◀ ▶", "Adjust")], &[("B", "Close"), ("A", "Select")]);
 }
 
 // ---------------------------------------------------------------- main
@@ -670,12 +811,16 @@ fn main() {
         theme,
         cfg,
         stack: vec![],
+        lib: None,
         zone: Zone::Menu,
+        above: Zone::Menu,
         menu_sel: 0,
         dock_sel: 0,
+        dock: dock_apps(),
         music: State::default(),
         art_path: String::new(),
         art: None,
+        art_bg: None,
         cc: None,
         toast: None,
         quit: false,
@@ -685,7 +830,21 @@ fn main() {
             Some(("zone", "music")) => app.zone = Zone::Music,
             Some(("zone", "dock")) => app.zone = Zone::Dock,
             Some(("menu", v)) => app.menu_sel = v.parse().unwrap_or(0).min(MENU.len() - 1),
-            Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(DOCK.len() - 1),
+            Some(("dock", v)) => app.dock_sel = v.parse().unwrap_or(0).min(app.dock.len().saturating_sub(1)),
+            Some(("lib", v)) => {
+                // came back from an app opened in the App Library: return there
+                let mut it = v.split(',').map(|x| x.parse::<usize>().ok());
+                let (cat, a) = (it.next().flatten(), it.next().flatten());
+                app.act(Act::Apps);
+                if let (Some(lib), Some(cat)) = (app.lib.as_mut(), cat) {
+                    if cat < lib.cats.len() {
+                        lib.sel = cat;
+                        if let Some(a) = a.filter(|&a| a < lib.cats[cat].1.len()) {
+                            lib.open = Some((cat, a));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -714,9 +873,44 @@ fn main() {
                     if let Some(sel) = app.cc {
                         match button_idx {
                             B_B | B_SELECT | B_MENU => app.cc = None,
+                            B_A if sel == 2 => app.act(Act::Restart),
+                            B_A if sel == 3 => app.act(Act::PowerOff),
                             _ => {}
                         }
-                        let _ = sel;
+                        continue;
+                    }
+                    // App Library
+                    if let Some(lib) = app.lib.as_mut() {
+                        match button_idx {
+                            B_A => match lib.open {
+                                None => {
+                                    if !lib.cats.is_empty() {
+                                        lib.open = Some((lib.sel, 0));
+                                    }
+                                }
+                                Some((c, a)) => {
+                                    if let Some((name, _)) = lib.cats[c].1.get(a).cloned() {
+                                        app.launch_pak(&name);
+                                    }
+                                }
+                            },
+                            B_B => {
+                                if lib.open.is_some() {
+                                    lib.open = None;
+                                } else {
+                                    app.lib = None;
+                                }
+                            }
+                            B_MENU => {
+                                app.lib = None;
+                                app.zone = Zone::Menu;
+                            }
+                            B_SELECT => app.cc = Some(0),
+                            B_START => {
+                                ipc::send("toggle");
+                            }
+                            _ => {}
+                        }
                         continue;
                     }
                     let home = app.stack.is_empty();
@@ -732,7 +926,7 @@ fn main() {
                                             app.act(Act::Music);
                                         }
                                     }
-                                    Zone::Dock => app.act(DOCK[app.dock_sel].2.clone()),
+                                    Zone::Dock => app.activate_dock(),
                                 }
                             } else {
                                 app.activate();
@@ -775,48 +969,80 @@ fn main() {
                         Right => 1,
                         _ => 0,
                     };
+                    held = None;
                     if let Some(sel) = app.cc {
-                        if dy != 0 {
-                            app.cc = Some((sel as i32 + dy).clamp(0, 1) as usize);
+                        let nsel = match (sel, dy, dx) {
+                            (0, 1, _) => 1,
+                            (1, -1, _) => 0,
+                            (1, 1, _) => 2,
+                            (2 | 3, -1, _) => 1,
+                            (2, _, 1) => 3,
+                            (3, _, -1) => 2,
+                            (s, _, _) => s,
+                        };
+                        if dx != 0 && sel == 0 {
+                            app.sys.set_volume(app.sys.volume() + dx * 2);
+                        } else if dx != 0 && sel == 1 {
+                            app.sys.set_brightness(app.sys.brightness() + dx);
                         }
-                        if dx != 0 {
-                            if sel == 0 {
-                                app.sys.set_volume(app.sys.volume() + dx * 2);
-                            } else {
-                                app.sys.set_brightness(app.sys.brightness() + dx);
+                        app.cc = Some(nsel);
+                        continue;
+                    }
+                    if let Some(lib) = app.lib.as_mut() {
+                        match lib.open {
+                            None => {
+                                let n = lib.cats.len() as i32;
+                                let s = lib.sel as i32 + dx + dy * LIB_COLS as i32;
+                                if s >= 0 && s < n {
+                                    lib.sel = s as usize;
+                                }
+                            }
+                            Some((c, a)) => {
+                                let n = lib.cats[c].1.len() as i32;
+                                let s = a as i32 + dx + dy * GRID_COLS as i32;
+                                if s >= 0 && s < n {
+                                    lib.open = Some((c, s as usize));
+                                }
                             }
                         }
-                        held = None;
                         continue;
                     }
                     if app.stack.is_empty() {
-                        held = None;
                         match app.zone {
                             Zone::Menu => {
-                                if dy != 0 {
-                                    app.menu_sel = (app.menu_sel as i32 + dy).rem_euclid(MENU.len() as i32) as usize;
+                                if dy < 0 && app.menu_sel > 0 {
+                                    app.menu_sel -= 1;
+                                } else if dy > 0 {
+                                    if app.menu_sel + 1 < MENU.len() {
+                                        app.menu_sel += 1;
+                                    } else {
+                                        app.above = Zone::Menu;
+                                        app.zone = Zone::Dock;
+                                    }
                                 }
                                 if dx > 0 {
                                     app.zone = Zone::Music;
                                 }
                             }
                             Zone::Music => {
-                                if dx > 0 {
-                                    app.zone = Zone::Dock;
-                                }
                                 if dx < 0 {
                                     app.zone = Zone::Menu;
                                 }
-                                if dy != 0 && app.music.song.is_some() {
-                                    app.sys.set_volume(app.sys.volume() - dy);
+                                if dy > 0 {
+                                    app.above = Zone::Music;
+                                    app.zone = Zone::Dock;
                                 }
                             }
                             Zone::Dock => {
-                                if dy != 0 {
-                                    app.dock_sel = (app.dock_sel as i32 + dy).rem_euclid(DOCK.len() as i32) as usize;
+                                let n = app.dock.len();
+                                if dx < 0 && app.dock_sel > 0 {
+                                    app.dock_sel -= 1;
                                 }
-                                if dx < 0 {
-                                    app.zone = Zone::Music;
+                                if dx > 0 && app.dock_sel + 1 < n {
+                                    app.dock_sel += 1;
+                                }
+                                if dy < 0 {
+                                    app.zone = app.above;
                                 }
                             }
                         }
@@ -860,6 +1086,7 @@ fn main() {
             if ns.art != app.art_path {
                 app.art_path = ns.art.clone();
                 app.art = std::fs::read(&ns.art).ok().and_then(|b| gfx::decode(&b, 600));
+                app.art_bg = app.art.as_ref().map(gfx::backdrop);
                 dirty = true;
             }
             app.music = ns;
@@ -868,7 +1095,7 @@ fn main() {
         if !screen_on {
             continue;
         }
-        let animating = app.stack.last().map(|s| s.st.animating(s.items.len())).unwrap_or(false);
+        let animating = app.lib.is_none() && app.stack.last().map(|s| s.st.animating(s.items.len())).unwrap_or(false);
         let toast_live = app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
         if !toast_live {
             app.toast = None;
@@ -882,7 +1109,9 @@ fn main() {
         }
         dirty = false;
         last_draw = Instant::now();
-        if app.stack.is_empty() {
+        if app.lib.is_some() {
+            draw_library(&mut g, &mut app);
+        } else if app.stack.is_empty() {
             draw_home(&mut g, &mut app);
         } else {
             draw_screen(&mut g, &mut app);
@@ -903,7 +1132,14 @@ fn main() {
         Zone::Music => "music",
         Zone::Dock => "dock",
     };
-    let _ = std::fs::write("/tmp/saranpod_resume", format!("zone={z}\nmenu={}\ndock={}\n", app.menu_sel, app.dock_sel));
+    let lib = match &app.lib {
+        Some(l) => match l.open {
+            Some((c, a)) => format!("lib={c},{a}\n"),
+            None => format!("lib={},\n", l.sel),
+        },
+        None => String::new(),
+    };
+    let _ = std::fs::write("/tmp/saranpod_resume", format!("zone={z}\nmenu={}\ndock={}\n{lib}", app.menu_sel, app.dock_sel));
     app.sys.backlight(true);
     log("SaranPod theme exit");
 }
