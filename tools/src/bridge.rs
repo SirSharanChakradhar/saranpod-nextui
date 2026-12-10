@@ -57,6 +57,14 @@ struct Req {
     asked: u64,
     last_poll: Instant,
     decision: Option<bool>,
+    /// session + tool + input, to recognise the same call when it runs
+    sig: String,
+    born: Instant,
+}
+
+/// Identifies one tool call across hooks (PermissionRequest, PostToolUse).
+fn sig(v: &Value) -> String {
+    format!("{}|{}|{}", v["session_id"].as_str().unwrap_or(""), v["tool_name"].as_str().unwrap_or(""), v["tool_input"])
 }
 
 #[derive(Default)]
@@ -132,9 +140,17 @@ fn serve() {
                 let cwd = v["cwd"].as_str().unwrap_or("");
                 let project = cwd.rsplit('/').next().unwrap_or(cwd).to_string();
                 let detail = describe(&tool, &v["tool_input"]);
-                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None });
+                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None, sig: sig(&v), born: Instant::now() });
                 drop(s);
                 reply(r, 200, json!({ "wait": true, "id": id }));
+            }
+            ("POST", "/hook/done") if local => {
+                // the tool ran, so its question was answered somewhere else: take it off the Brick
+                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let sg = sig(&v);
+                s.reqs.retain(|_, q| q.sig != sg);
+                drop(s);
+                reply(r, 200, json!({ "ok": true }));
             }
             ("GET", "/hook/decision") if local => {
                 let id: u64 = q("id").parse().unwrap_or(0);
@@ -162,7 +178,8 @@ fn serve() {
                 let mut pending: Vec<Value> = s
                     .reqs
                     .iter()
-                    .filter(|(_, q)| q.decision.is_none())
+                    // a short grace: questions answered at once (auto-approve, the laptop) never show
+                    .filter(|(_, q)| q.decision.is_none() && q.born.elapsed() > Duration::from_millis(1500))
                     .map(|(id, q)| json!({ "id": id, "tool": q.tool, "detail": q.detail, "project": q.project, "asked": q.asked }))
                     .collect();
                 pending.sort_by_key(|v| v["id"].as_u64());
@@ -242,12 +259,20 @@ fn statusline() {
     println!("{line}");
 }
 
+/// PostToolUse hook: tells the bridge this call is running/ran. Never prints anything.
+fn done() {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let _ = agent(300).post(&format!("{LOCAL}/hook/done")).set("Content-Type", "application/json").send_string(&input);
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("serve") => serve(),
         Some("hook") => hook(),
+        Some("done") => done(),
         Some("statusline") => statusline(),
         Some("key") => println!("{}", key()),
-        _ => eprintln!("usage: saranpod-bridge serve | hook | statusline | key"),
+        _ => eprintln!("usage: saranpod-bridge serve | hook | done | statusline | key"),
     }
 }

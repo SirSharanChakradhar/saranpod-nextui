@@ -1619,11 +1619,14 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
 
 /// Test hook: button presses written to /tmp/saranpod_cmd (one per line: a b x y l1 r1
 /// start select menu up down left right) are fed in as if pressed. /tmp is RAM only.
+const TEST_PAD: u32 = 0x7e57;
+
 fn test_input() -> Vec<Event> {
     use sdl2::joystick::HatState;
     let Ok(t) = std::fs::read_to_string("/tmp/saranpod_cmd") else { return vec![] };
     let _ = std::fs::remove_file("/tmp/saranpod_cmd");
-    let btn = |b: u8| Event::JoyButtonDown { timestamp: 0, which: 0, button_idx: b };
+    // which = TEST_PAD marks these as test presses: they can never answer Claude's questions
+    let btn = |b: u8| Event::JoyButtonDown { timestamp: 0, which: TEST_PAD, button_idx: b };
     let hat = |h: HatState| Event::JoyHatMotion { timestamp: 0, which: 0, hat_idx: 0, state: h };
     t.split_whitespace()
         .filter_map(|w| {
@@ -1747,14 +1750,21 @@ fn main() {
                     screen_on = !screen_on;
                     app.sys.backlight(screen_on);
                 }
-                Event::JoyButtonDown { button_idx, .. } if screen_on => {
-                    // a question from Claude comes first, on any screen
-                    if app.apps.watcher.as_mut().map(|w| w.button(button_idx)).unwrap_or(false) {
+                Event::JoyButtonDown { button_idx, which, .. } if screen_on => {
+                    // a question from Claude comes first, on any screen (real buttons only)
+                    if app.apps.watcher.as_ref().and_then(|w| w.alert()).is_some() {
+                        if which != TEST_PAD {
+                            app.apps.watcher.as_mut().map(|w| w.button(button_idx));
+                        }
                         continue;
                     }
                     // an open pop-up app takes every button
                     if app.apps.open.is_some() {
-                        app.apps.button(button_idx);
+                        // test presses can't allow/deny in the Claude app either
+                        let answering = app.apps.open == Some("claude") && (button_idx == B_A || button_idx == B_X);
+                        if !(which == TEST_PAD && answering) {
+                            app.apps.button(button_idx);
+                        }
                         continue;
                     }
                     // Control Centre overlay
