@@ -834,6 +834,65 @@ impl Gfx {
         }
     }
 
+    pub fn hgradient(&mut self, x: f32, y: f32, w: f32, h: f32, left: u32, right: u32) {
+        if let (Some(r), Some(sh)) = (
+            Rect::from_xywh(x, y, w, h),
+            LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x + w, y), vec![GradientStop::new(0.0, col(left)), GradientStop::new(1.0, col(right))], SpreadMode::Pad, Transform::identity()),
+        ) {
+            let mut p = Paint::default();
+            p.shader = sh;
+            self.px.fill_rect(r, &p, Transform::identity(), None);
+        }
+    }
+
+    /// Open polyline (round caps).
+    pub fn line(&mut self, pts: &[(f32, f32)], w: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        for (k, (x, y)) in pts.iter().enumerate() {
+            if k == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) }
+        }
+        self.stroke(pb, w, c);
+    }
+
+    /// Filled polygon.
+    pub fn polygon(&mut self, pts: &[(f32, f32)], c: u32) {
+        let mut pb = PathBuilder::new();
+        for (k, (x, y)) in pts.iter().enumerate() {
+            if k == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) }
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let mut pt = paint(c);
+            pt.anti_alias = true;
+            self.px.fill_path(&path, &pt, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// Square artwork that melts into the background: fades out over the right `fr`
+    /// and bottom `fb` fractions (and a little at the top), like the iPod "Saran" screen.
+    pub fn faded_art(&mut self, img: &Pixmap, x: f32, y: f32, s: f32, fr: f32, fb: f32) {
+        let n = s.max(1.0) as u32;
+        let Some(mut tmp) = Pixmap::new(n, n) else { return };
+        let k = s / (img.width() as f32).min(img.height() as f32);
+        let ox = (s - img.width() as f32 * k) / 2.0;
+        let oy = (s - img.height() as f32 * k) / 2.0;
+        let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+        tmp.draw_pixmap(0, 0, img.as_ref(), &pp, Transform::from_row(k, 0.0, 0.0, k, ox, oy), None);
+        let fade = |tmp: &mut Pixmap, a: Point, b: Point, stops: Vec<GradientStop>| {
+            if let (Some(r), Some(sh)) = (Rect::from_xywh(0.0, 0.0, s, s), LinearGradient::new(a, b, stops, SpreadMode::Pad, Transform::identity())) {
+                let mut p = Paint::default();
+                p.shader = sh;
+                p.blend_mode = tiny_skia::BlendMode::DestinationIn;
+                tmp.fill_rect(r, &p, Transform::identity(), None);
+            }
+        };
+        let o = col(0xffffffff);
+        let z = col(0x00ffffff);
+        fade(&mut tmp, Point::from_xy(0.0, 0.0), Point::from_xy(s, 0.0), vec![GradientStop::new(0.0, o), GradientStop::new(1.0 - fr, o), GradientStop::new(1.0, z)]);
+        fade(&mut tmp, Point::from_xy(0.0, 0.0), Point::from_xy(0.0, s), vec![GradientStop::new(0.0, z), GradientStop::new(0.08, o), GradientStop::new(1.0 - fb, o), GradientStop::new(1.0, z)]);
+        self.px.draw_pixmap(x as i32, y as i32, tmp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+
     /// The new Apple Music style app icon: pink→red squircle, glassy sheen, white notes.
     pub fn music_app_icon(&mut self, x: f32, y: f32, s: f32) {
         let r = s * 0.23;
@@ -1003,4 +1062,23 @@ pub fn backdrop(cover: &Pixmap) -> Pixmap {
     big.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, H as f32 / 48.0), None);
     big.fill_rect(Rect::from_xywh(0.0, 0.0, W as f32, H as f32).unwrap(), &paint(0x73000000), Transform::identity(), None);
     big
+}
+
+/// Average colour of an image (for backgrounds that match the artwork).
+pub fn avg_color(img: &Pixmap) -> u32 {
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for p in img.pixels().iter().step_by(7) {
+        r += p.red() as u64;
+        g += p.green() as u64;
+        b += p.blue() as u64;
+        n += 1;
+    }
+    let n = n.max(1);
+    0xff000000 | ((r / n) as u32) << 16 | ((g / n) as u32) << 8 | (b / n) as u32
+}
+
+/// Scale an ARGB colour's brightness (keeps alpha).
+pub fn shade(c: u32, k: f32) -> u32 {
+    let f = |v: u32| ((v as f32 * k).clamp(0.0, 255.0)) as u32;
+    (c & 0xff000000) | f((c >> 16) & 255) << 16 | f((c >> 8) & 255) << 8 | f(c & 255)
 }

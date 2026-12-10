@@ -9,11 +9,11 @@ fn main() {
     let bg = gfx::backdrop(&art);
     let sys = saranpod_ui::sys::Sys::new();
     let st = State {
-        song: Some(Song { id: "1".into(), title: "ฉันรักเธอ Beyond the noise".into(), artist: "Lena Ortiz".into(), album: "Still Life".into(), cover: "c".into(), suffix: "flac".into(), duration: 241, starred: true }),
+        song: Some(Song { id: "1".into(), title: "Good Days".into(), artist: "SZA".into(), album: "SOS".into(), cover: "c".into(), suffix: "flac".into(), duration: 241, starred: true }),
         next: Some(Song { title: "Blue hour".into(), artist: "Lena Ortiz".into(), ..Default::default() }),
         index: 2, count: 12, playing: true, position: 83.0, duration: 241.0, loaded: 0.7, ..Default::default()
     };
-    for style in 0..4 {
+    for style in 0..saranpod_ui::nowplaying::STYLES.len() {
         let np = saranpod_ui::nowplaying::Np { st: &st, art: Some(&art), bg: Some(&bg), accent: gfx::RED, badge: "Lossless".into() };
         saranpod_ui::nowplaying::draw(&mut g, &sys, style, &np);
         save(&g, &format!("{out}/np{style}.png"));
