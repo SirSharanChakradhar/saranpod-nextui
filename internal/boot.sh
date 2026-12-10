@@ -54,6 +54,9 @@ if [ "$wifi" = "0" ]; then /etc/wifi/wifi_init.sh stop >/dev/null 2>&1 & else /e
 # 3. SSH
 "$T/SSH Server.pak/bin/on-boot"
 
+# fonts and icons live on the internal UDISK partition (/mnt/UDISK/saranpod); wait for it (up to 5 s)
+n=0; while ! grep -q " /mnt/UDISK " /proc/mounts && [ $n -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
+
 # 4. SaranPod, forever. No other menu: if it ever stops, it is started again.
 cd "$SP"
 while :; do

@@ -122,6 +122,9 @@ SD card, which can be very slow to write. `internal/` moves SaranPod onto intern
 - install `internal/boot.sh` and `internal/home.sh` in `/usr/saranpod/`, and `internal/runtrimui.sh` as
   `/usr/trimui/bin/runtrimui.sh` (keep the old one)
 
+The big shared resources (fonts, the optional icon pack) go on the internal UDISK partition
+(`/mnt/UDISK/saranpod/{fonts,cuscon}`), linked from each pak's `res/`; the system partition keeps ~22 MB.
+
 At power-on `runtrimui.sh` runs `boot.sh`: it bind-mounts the internal folders over their SD card paths
 (so nothing else changes), does the hardware set-up with SaranPod's own copy of the system helpers, starts SSH, then SaranPod.
 Neither NextUI nor the stock menu runs. A file named `saranpod-off` on the SD card switches it off and the Brick
