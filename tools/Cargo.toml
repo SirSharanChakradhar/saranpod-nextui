@@ -1,0 +1,14 @@
+[package]
+name = "saranpod-tools"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Build-time helpers for SaranPod (run on your PC, not the device)"
+
+[[bin]]
+name = "cuscon"
+path = "src/cuscon.rs"
+
+[dependencies]
+image = { workspace = true, features = ["png", "webp"] }
+serde_json = { workspace = true }
