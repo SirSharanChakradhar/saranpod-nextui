@@ -649,7 +649,8 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let uw = W as f32 - 32.0 - ux;
     let uh = if pinned.is_empty() { mh } else { 320.0 };
     let xl = uh > 400.0;
-    if app.zone == Zone::Music {
+    let card_focused = app.zone == Zone::Music;
+    if card_focused {
         g.focus(ux, uy, uw, uh, 40.0);
     }
     // widget style: 0 Cover (blurred artwork), 1 Glass, 2 Minimal (no artwork, big type)
@@ -748,6 +749,19 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             g.text(F::Bold, 32.0, "Not Playing", ux + uw / 2.0, mid + 62.0, 0xffffffff, Align::Center);
             g.text(F::Med, 23.0, "Press A to open Music", ux + uw / 2.0, mid + 98.0, 0x99ffffff, Align::Center);
         }
+    }
+
+    // what A does on the card, shown while it is selected
+    if card_focused && app.music.song.is_some() {
+        let t = "Now Playing";
+        let tw = g.fonts.width(F::Semi, 18.0, t);
+        let (bw, bh) = (tw + 66.0, 34.0);
+        let (bx, by) = (ux + uw - bw - 16.0, uy + 16.0);
+        g.pill(bx, by, bw, bh, bh / 2.0, 0xe6ffffff);
+        g.circle(bx + 18.0, by + bh / 2.0, 11.0, 0xff1c1c1e);
+        g.text(F::Bold, 14.0, "A", bx + 18.0, by + bh / 2.0 + 5.0, 0xffffffff, Align::Center);
+        g.text(F::Semi, 18.0, t, bx + 36.0, by + bh / 2.0 + 6.0, 0xff1c1c1e, Align::Left);
+        g.text(F::Bold, 18.0, "›", bx + bw - 14.0, by + bh / 2.0 + 6.0, 0xff1c1c1e, Align::Center);
     }
 
     // ---- pinned widgets (chosen on the Widgets page); none pinned = no boxes
@@ -1590,7 +1604,8 @@ fn main() {
                                     Zone::Menu => app.act(MENU[app.menu_sel].2.clone()),
                                     Zone::Music => {
                                         if app.music.song.is_some() {
-                                            ipc::send("toggle");
+                                            app.np_style = saranpod_ui::nowplaying::load().0;
+                                            app.now = true;
                                         } else {
                                             app.act(Act::Music);
                                         }
