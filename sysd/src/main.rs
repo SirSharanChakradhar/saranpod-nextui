@@ -1,0 +1,557 @@
+//! saranpod-sysd: the one background helper SaranPod OS needs on the TrimUI Brick.
+//!
+//!   saranpod-sysd init                 hardware set-up at power-on (fast, then returns)
+//!   saranpod-sysd                      the daemon: volume keys, side switch, headphone jack,
+//!                                      audio output, Wi-Fi / Bluetooth at start
+//!   saranpod-sysd status
+//!   saranpod-sysd vol <0-20|+|->       saranpod-sysd bright <0-10|+|->
+//!   saranpod-sysd cpu <auto|performance|powersave>
+//!   saranpod-sysd wifi <on|off>        saranpod-sysd bt <on|off>
+//!   saranpod-sysd poweroff|reboot
+
+use saranpod_hw as hw;
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+fn log(m: &str) {
+    eprintln!("sysd: {m}");
+}
+
+fn put(path: &str, v: &str) {
+    let _ = fs::write(path, v);
+}
+fn get(path: &str) -> String {
+    fs::read_to_string(path).unwrap_or_default().trim().to_string()
+}
+
+/// Run a stock tool and wait for it.
+fn run(cmd: &str, args: &[&str]) -> String {
+    Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+/// Start a stock daemon and leave it running.
+fn spawn(cmd: &str, args: &[&str]) {
+    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// PIDs whose process name is `name`.
+fn pids(name: &str) -> Vec<i32> {
+    let mut v = vec![];
+    if let Ok(d) = fs::read_dir("/proc") {
+        for e in d.flatten() {
+            if let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() {
+                if get(&format!("/proc/{pid}/comm")) == name {
+                    v.push(pid);
+                }
+            }
+        }
+    }
+    v
+}
+fn running(name: &str) -> bool {
+    !pids(name).is_empty()
+}
+fn kill_all(name: &str) {
+    for p in pids(name) {
+        unsafe { libc::kill(p, libc::SIGTERM) };
+    }
+}
+
+// ---------------------------------------------------------------- start-up
+
+fn gpio(n: u32, out: Option<u8>) {
+    let d = format!("/sys/class/gpio/gpio{n}");
+    if !std::path::Path::new(&d).exists() {
+        put("/sys/class/gpio/export", &n.to_string());
+    }
+    match out {
+        Some(v) => {
+            put(&format!("{d}/direction"), "out");
+            put(&format!("{d}/value"), &v.to_string());
+        }
+        None => put(&format!("{d}/direction"), "in"),
+    }
+}
+
+fn leds_off() {
+    let l = "/sys/class/led_anim";
+    for k in ["l", "r", "m", "lr", "f1", "f2"] {
+        put(&format!("{l}/effect_{k}"), "0");
+    }
+    put(&format!("{l}/effect_enable"), "0");
+    put(&format!("{l}/anim_frames_enable"), "0");
+    put(&format!("{l}/frame_hex"), "000000 000000 000000 000000 000000 000000 000000");
+    for k in ["max_scale", "max_scale_lr", "max_scale_f1f2"] {
+        put(&format!("{l}/{k}"), "0");
+    }
+}
+
+/// CPU policy: auto = schedutil up to one step below max; performance = flat out;
+/// powersave = conservative up to the middle step.
+fn cpu(mode: &str) {
+    let p = "/sys/devices/system/cpu/cpufreq/policy0";
+    let mut f: Vec<u32> = get(&format!("{p}/scaling_available_frequencies")).split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    f.sort();
+    if f.is_empty() {
+        return;
+    }
+    let (gov, max) = match mode {
+        "performance" => ("performance", f[f.len() - 1]),
+        "powersave" => ("conservative", f[(f.len() - 1) / 2]),
+        _ => ("schedutil", f[f.len().saturating_sub(2)]),
+    };
+    put(&format!("{p}/scaling_governor"), gov);
+    put(&format!("{p}/scaling_min_freq"), &f[0].to_string());
+    put(&format!("{p}/scaling_max_freq"), &max.to_string());
+}
+
+fn init() {
+    gpio(107, Some(1)); // 5 V rail on
+    gpio(227, Some(0)); // rumble motor off
+    gpio(243, None); // side switch
+    leds_off();
+    cpu("auto");
+    hw::audio_defaults();
+    let jack = jack_in();
+    hw::update(|s| {
+        s.jack = jack;
+        s.sink = hw::SINK_DEVICE;
+        s.mute = get("/sys/class/gpio/gpio243/value") == "1";
+    });
+    hw::apply_all();
+    let _ = fs::remove_file(asoundrc());
+}
+
+// ---------------------------------------------------------------- Wi-Fi / Bluetooth
+
+fn rfkill(kind: &str, on: bool) {
+    if let Ok(d) = fs::read_dir("/sys/class/rfkill") {
+        for e in d.flatten() {
+            let p = e.path();
+            if get(&format!("{}/type", p.display())) == kind {
+                put(&format!("{}/soft", p.display()), if on { "0" } else { "1" });
+            }
+        }
+    }
+}
+
+fn wifi(on: bool) {
+    if on {
+        rfkill("wlan", true);
+        if !running("wpa_supplicant") {
+            run("/etc/init.d/wpa_supplicant", &["start"]);
+        }
+        if !running("udhcpc") {
+            run("udhcpc", &["-i", "wlan0", "-b"]);
+        }
+    } else {
+        run("/etc/init.d/wpa_supplicant", &["stop"]);
+        kill_all("udhcpc");
+        rfkill("wlan", false);
+    }
+}
+
+fn bluetooth(on: bool) {
+    if on {
+        rfkill("bluetooth", true);
+        if !std::path::Path::new("/sys/class/bluetooth/hci0").exists() {
+            kill_all("hciattach");
+            put("/proc/bluetooth/sleep/btwrite", "1");
+            // power-cycle the radio, then attach it on its UART
+            put("/sys/class/rfkill/rfkill0/state", "0");
+            sleep(Duration::from_secs(1));
+            put("/sys/class/rfkill/rfkill0/state", "1");
+            sleep(Duration::from_secs(1));
+            spawn("hciattach", &["-n", "ttyS1", "xradio"]);
+            let t = Instant::now();
+            while !std::path::Path::new("/sys/class/bluetooth/hci0").exists() {
+                if t.elapsed() > Duration::from_secs(7) {
+                    log("Bluetooth radio did not come up");
+                    return;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        }
+        if !running("bluetoothd") {
+            run("/etc/bluetooth/bluetoothd", &["start"]);
+            sleep(Duration::from_secs(1));
+        }
+        if !running("bluealsa") {
+            spawn("bluealsa", &["-p", "a2dp-source"]);
+            sleep(Duration::from_secs(1));
+            run("bluetoothctl", &["power", "on"]);
+            run("bluetoothctl", &["pairable", "on"]);
+            run("bluetoothctl", &["agent", "NoInputNoOutput"]);
+            run("bluetoothctl", &["default-agent"]);
+            run("bluetoothctl", &["system-alias", "SaranPod"]);
+        }
+    } else {
+        kill_all("bluealsa");
+        if running("bluetoothd") {
+            run("bluetoothctl", &["power", "off"]);
+            kill_all("bluetoothd");
+            sleep(Duration::from_secs(1));
+        }
+        run("hciconfig", &["hci0", "down"]);
+        kill_all("hciattach");
+        put("/proc/bluetooth/sleep/btwrite", "0");
+        put("/sys/class/rfkill/rfkill0/state", "0");
+    }
+}
+
+// ---------------------------------------------------------------- audio output
+
+fn asoundrc() -> String {
+    format!("{}/.asoundrc", std::env::var("HOME").unwrap_or_else(|_| "/root".into()))
+}
+
+/// Address of a connected Bluetooth device, if any.
+fn bt_connected() -> Option<String> {
+    if !running("bluealsa") {
+        return None;
+    }
+    run("hcitool", &["con"]).split_whitespace().find(|w| w.len() == 17 && w.matches(':').count() == 5).map(String::from)
+}
+
+/// Pick the output: USB DAC, else Bluetooth headphones, else the Brick itself.
+/// Returns (sink, contents of ~/.asoundrc).
+fn detect_sink() -> (i32, String) {
+    if let Some(c) = hw::sound_card(false) {
+        return (hw::SINK_USB, format!("pcm.!default {{\n    type hw\n    card {c}\n}}\nctl.!default {{\n    type hw\n    card {c}\n}}\n"));
+    }
+    if let Some(mac) = bt_connected() {
+        return (
+            hw::SINK_BLUETOOTH,
+            format!(
+                "defaults.bluealsa.device \"{mac}\"\n\npcm.!default {{\n    type plug\n    slave.pcm {{\n        type bluealsa\n        device \"{mac}\"\n        profile \"a2dp\"\n        delay 0\n    }}\n}}\nctl.!default {{\n    type bluealsa\n}}\n"
+            ),
+        );
+    }
+    (hw::SINK_DEVICE, String::new())
+}
+
+// ---------------------------------------------------------------- input
+
+const EV_KEY: u16 = 1;
+const EV_SW: u16 = 5;
+const SW_HEADPHONE: u16 = 2;
+const KEY_VOLDOWN: u16 = 114;
+const KEY_VOLUP: u16 = 115;
+const BTN_SELECT: u16 = 314;
+const BTN_MENU: u16 = 316;
+
+#[repr(C)]
+struct InputEvent {
+    tv: libc::timeval,
+    kind: u16,
+    code: u16,
+    value: i32,
+}
+
+fn open_inputs() -> Vec<fs::File> {
+    let mut v = vec![];
+    if let Ok(d) = fs::read_dir("/dev/input") {
+        for e in d.flatten() {
+            if e.file_name().to_string_lossy().starts_with("event") {
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(e.path()) {
+                    v.push(f);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Is the headphone plug in? (asks the kernel for the switch state)
+fn jack_in() -> bool {
+    for f in open_inputs() {
+        let mut bits = [0u8; 8];
+        // EVIOCGSW(len) = _IOC(_IOC_READ, 'E', 0x1b, len)
+        let req = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45 << 8) | 0x1b;
+        if unsafe { libc::ioctl(f.as_raw_fd(), req as _, bits.as_mut_ptr()) } >= 0 && bits[0] & (1 << SW_HEADPHONE) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Two short buzzes when the side switch mutes.
+fn buzz() {
+    put("/sys/class/motor/voltage", "1500000");
+    for _ in 0..2 {
+        put("/sys/class/gpio/gpio227/value", "1");
+        sleep(Duration::from_millis(100));
+        put("/sys/class/gpio/gpio227/value", "0");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+fn step(what: u16, dir: i32) {
+    match what {
+        BTN_MENU => {
+            hw::update(|s| s.brightness = (s.brightness + dir).clamp(0, hw::BRIGHTNESS_MAX));
+        }
+        BTN_SELECT => {
+            hw::update(|s| s.colortemp = (s.colortemp + dir).clamp(0, hw::COLORTEMP_MAX));
+        }
+        _ => {
+            hw::update(|s| {
+                let v = s.volume() + dir;
+                s.set_volume(v)
+            });
+        }
+    }
+}
+
+fn daemon() {
+    let s = hw::load();
+    std::thread::spawn(move || {
+        wifi(s.wifi);
+        bluetooth(s.bluetooth);
+    });
+
+    let inputs = open_inputs();
+    let mut pfds: Vec<libc::pollfd> = inputs.iter().map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+    let (mut menu, mut select) = (false, false);
+    // held volume key: (direction, next repeat)
+    let mut held: Option<(i32, Instant)> = None;
+    let mut last = Instant::now();
+    let mut next_switch = Instant::now();
+    let mut next_sink = Instant::now();
+    let mut muted = get("/sys/class/gpio/gpio243/value") == "1";
+    let mut sink = -1;
+
+    loop {
+        unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, 50) };
+        let now = Instant::now();
+        // anything that queued up while the device slept is stale
+        let stale = now.duration_since(last) > Duration::from_secs(1);
+        last = now;
+        for (i, f) in inputs.iter().enumerate() {
+            if pfds[i].revents == 0 {
+                continue;
+            }
+            pfds[i].revents = 0;
+            let mut ev: InputEvent = unsafe { std::mem::zeroed() };
+            let sz = std::mem::size_of::<InputEvent>();
+            while unsafe { libc::read(f.as_raw_fd(), &mut ev as *mut _ as *mut libc::c_void, sz) } == sz as isize {
+                if stale {
+                    continue;
+                }
+                match (ev.kind, ev.code) {
+                    (EV_SW, SW_HEADPHONE) => {
+                        let on = ev.value != 0;
+                        hw::update(|s| s.jack = on);
+                    }
+                    (EV_KEY, BTN_MENU) => menu = ev.value != 0,
+                    (EV_KEY, BTN_SELECT) => select = ev.value != 0,
+                    (EV_KEY, KEY_VOLUP | KEY_VOLDOWN) if ev.value <= 1 => {
+                        let dir = if ev.code == KEY_VOLUP { 1 } else { -1 };
+                        if ev.value == 1 {
+                            step(if menu { BTN_MENU } else if select { BTN_SELECT } else { 0 }, dir);
+                            held = Some((dir, now + Duration::from_millis(300)));
+                        } else if held.map(|h| h.0) == Some(dir) {
+                            held = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if stale {
+            menu = false;
+            select = false;
+            held = None;
+        }
+        if let Some((dir, at)) = held {
+            if now >= at {
+                step(if menu { BTN_MENU } else if select { BTN_SELECT } else { 0 }, dir);
+                held = Some((dir, at + Duration::from_millis(100)));
+            }
+        }
+        if now >= next_switch {
+            next_switch = now + Duration::from_millis(200);
+            let v = get("/sys/class/gpio/gpio243/value");
+            if v == "0" || v == "1" {
+                let m = v == "1";
+                if m != muted {
+                    muted = m;
+                    hw::update(|s| s.mute = m);
+                    if m {
+                        buzz();
+                    }
+                }
+            }
+        }
+        if now >= next_sink {
+            next_sink = now + Duration::from_secs(2);
+            let (k, rc) = detect_sink();
+            if k != sink {
+                sink = k;
+                if rc.is_empty() {
+                    let _ = fs::remove_file(asoundrc());
+                } else {
+                    let _ = fs::write(asoundrc(), rc);
+                }
+                hw::update(|s| s.sink = k);
+                log(&format!("audio output -> {}", ["device", "bluetooth", "usb"][k as usize]));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- power
+
+fn stop_everything() {
+    let me = std::process::id() as i32;
+    let victims = || -> Vec<i32> {
+        let mut v = vec![];
+        if let Ok(d) = fs::read_dir("/proc") {
+            for e in d.flatten() {
+                let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+                // skip init, ourselves and kernel threads (no command line)
+                if pid <= 1 || pid == me || fs::read(format!("/proc/{pid}/cmdline")).map(|c| c.is_empty()).unwrap_or(true) {
+                    continue;
+                }
+                v.push(pid);
+            }
+        }
+        v
+    };
+    for p in victims() {
+        unsafe { libc::kill(p, libc::SIGTERM) };
+    }
+    let t = Instant::now();
+    while !victims().is_empty() && t.elapsed() < Duration::from_millis(1500) {
+        sleep(Duration::from_millis(100));
+    }
+    for p in victims() {
+        unsafe { libc::kill(p, libc::SIGKILL) };
+    }
+    unsafe { libc::sync() };
+    // swap off
+    for l in get("/proc/swaps").lines().skip(1) {
+        if let Some(dev) = l.split_whitespace().next() {
+            if let Ok(c) = std::ffi::CString::new(dev) {
+                unsafe { libc::swapoff(c.as_ptr()) };
+            }
+        }
+    }
+    // unmount the SD card (and anything mounted on top of it), deepest first
+    let mut mounts: Vec<String> = get("/proc/mounts").lines().filter_map(|l| l.split_whitespace().nth(1).map(|m| m.replace("\\040", " "))).filter(|m| m.starts_with("/mnt/SDCARD")).collect();
+    mounts.sort_by_key(|m| std::cmp::Reverse(m.len()));
+    for m in mounts {
+        if let Ok(c) = std::ffi::CString::new(m) {
+            unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
+        }
+    }
+    unsafe { libc::sync() };
+}
+
+/// Tell the power chip (AXP2202 on I2C bus 6) to cut power: mask and clear its wake-up
+/// interrupts, then set the power-off bit. Without this the Brick can wake straight back up.
+fn pmic_off() {
+    const I2C_SLAVE: u64 = 0x0703;
+    const I2C_SLAVE_FORCE: u64 = 0x0706;
+    let Ok(f) = fs::OpenOptions::new().read(true).write(true).open("/dev/i2c-6") else { return };
+    let fd = f.as_raw_fd();
+    unsafe {
+        if libc::ioctl(fd, I2C_SLAVE as _, 0x34) < 0 && libc::ioctl(fd, I2C_SLAVE_FORCE as _, 0x34) < 0 {
+            return;
+        }
+    }
+    let w = |reg: u8, val: u8| unsafe { libc::write(fd, [reg, val].as_ptr() as *const libc::c_void, 2) };
+    for r in 0x40..=0x44 {
+        w(r, 0x00);
+    }
+    for r in 0x48..=0x4c {
+        w(r, 0xff);
+    }
+    w(0x22, 0x0a);
+    sleep(Duration::from_millis(50));
+    w(0x27, 0x01);
+    sleep(Duration::from_secs(1));
+}
+
+fn power(off: bool) -> ! {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+    log(if off { "power off" } else { "restart" });
+    stop_everything();
+    if off {
+        sleep(Duration::from_millis(500));
+        pmic_off();
+        unsafe { libc::reboot(libc::RB_POWER_OFF) };
+    } else {
+        unsafe { libc::reboot(libc::RB_AUTOBOOT) };
+    }
+    std::process::exit(1)
+}
+
+// ---------------------------------------------------------------- main
+
+fn level(arg: Option<&String>, cur: i32, max: i32) -> i32 {
+    match arg.map(|s| s.as_str()) {
+        Some("+") => cur + 1,
+        Some("-") => cur - 1,
+        Some(n) => n.parse().unwrap_or(cur),
+        None => cur,
+    }
+    .clamp(0, max)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let on = |i: usize| a.get(i).map(|s| s == "on" || s == "1").unwrap_or(true);
+    match a.first().map(|s| s.as_str()) {
+        None | Some("daemon") => daemon(),
+        Some("init") => init(),
+        Some("status") => {
+            let s = hw::load();
+            let (b, c) = hw::battery();
+            print!("{}", s.to_text());
+            println!("battery {b}%{}", if c { " charging" } else { "" });
+        }
+        Some("vol") => {
+            let s = hw::update(|s| {
+                let v = level(a.get(1), s.volume(), hw::VOLUME_MAX);
+                s.set_volume(v)
+            });
+            println!("volume {}", s.volume());
+        }
+        Some("bright") => {
+            let s = hw::update(|s| s.brightness = level(a.get(1), s.brightness, hw::BRIGHTNESS_MAX));
+            println!("brightness {}", s.brightness);
+        }
+        Some("cpu") => cpu(a.get(1).map(|s| s.as_str()).unwrap_or("auto")),
+        Some("wifi") => {
+            hw::update(|s| s.wifi = on(1));
+            wifi(on(1));
+        }
+        Some("bt") => {
+            hw::update(|s| s.bluetooth = on(1));
+            bluetooth(on(1));
+        }
+        Some("poweroff") => power(true),
+        Some("reboot") => power(false),
+        Some(x) => {
+            eprintln!("saranpod-sysd: unknown command {x}");
+            std::process::exit(2);
+        }
+    }
+}

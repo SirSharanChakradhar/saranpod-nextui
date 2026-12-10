@@ -1,15 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["ui", "music", "shell", "tools"]
+members = ["hw", "sysd", "sshd", "ui", "music", "shell", "tools"]
 # the device build; tools/ runs on the PC
-default-members = ["ui", "music", "shell"]
+default-members = ["hw", "sysd", "sshd", "sshd", "ui", "music", "shell"]
 
 [workspace.dependencies]
 sdl2 = { version = "0.37", default-features = false }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-libloading = "0.8"
 libc = "0.2"
 serde_json = "1"
 

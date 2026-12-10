@@ -142,7 +142,7 @@ fn serve() {
                 let cwd = v["cwd"].as_str().unwrap_or("");
                 let project = cwd.rsplit('/').next().unwrap_or(cwd).to_string();
                 let detail = describe(&tool, &v["tool_input"]);
-                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None, sig: sig(&v), show_at: Instant::now() + if v["permission_mode"] == "auto" { Duration::from_secs(30) } else { Duration::from_millis(1500) }, session: v["session_id"].as_str().unwrap_or("").to_string() });
+                s.reqs.insert(id, Req { tool, detail, project, asked: now(), last_poll: Instant::now(), decision: None, sig: sig(&v), show_at: Instant::now() + if v["permission_mode"] == "auto" { Duration::from_secs(24 * 3600) } else { Duration::from_millis(1500) }, session: v["session_id"].as_str().unwrap_or("").to_string() });
                 drop(s);
                 reply(r, 200, json!({ "wait": true, "id": id }));
             }

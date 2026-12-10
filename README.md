@@ -112,23 +112,30 @@ how the plan usage reaches it). On the Brick, open Claude and press Y ("Answer h
 The hook never allows anything by itself. If the bridge isn't running, the Brick isn't
 answering, or nobody answers in 90 seconds, Claude Code shows its normal prompt.
 
-## Run from internal memory (optional, Brick)
+## SaranPod OS (Brick, internal memory)
 
-The Brick's stock system lives on its 8 GB internal memory; NextUI and SaranPod normally run from the
-SD card, which can be very slow to write. `internal/` moves SaranPod onto internal memory:
+The Brick can run SaranPod as its whole system: **kernel -> stock firmware services -> SaranPod**.
+No NextUI and no stock menu run, and every program on top of the stock firmware is this repo's Rust:
 
-- copy `SaranPod.pak`, `SaranPod Music.pak`, `SSH Server.pak`, `.userdata/tg5040/SaranPod` and NextUI's
-  `.system/tg5040` (bin, lib, etc) to `/usr/saranpod/` (`data/`, `system/`)
-- install `internal/boot.sh` and `internal/home.sh` in `/usr/saranpod/`, and `internal/runtrimui.sh` as
-  `/usr/trimui/bin/runtrimui.sh` (keep the old one)
+| Program | Does |
+|---|---|
+| `saranpod-shell`, `saranpod-music` | home screen, Music |
+| `saranpod-sysd` (`sysd/`) | volume keys (MENU + volume = brightness, SELECT + volume = colour temperature), side mute switch, headphone jack, audio output (speaker / headphones / Bluetooth / USB DAC), CPU policy, LEDs, Wi-Fi and Bluetooth start-up, power off and restart |
+| `saranpod-sshd` (`sshd/`) | SSH: public-key login, commands, terminal, SFTP/scp (built on [russh](https://github.com/Eugeny/russh)) |
+| `saranpod-hw` (`hw/`) | shared library: settings file, volume, backlight, display colour and calibration |
 
-The big shared resources (fonts, the optional icon pack) go on the internal UDISK partition
-(`/mnt/UDISK/saranpod/{fonts,cuscon}`), linked from each pak's `res/`; the system partition keeps ~22 MB.
+`saranpod-sysd status | vol <0-20> | bright <0-10> | cpu <mode> | wifi on/off | bt on/off | poweroff | reboot`
+also work from a shell. Settings live in `/usr/saranpod/data/hw.cfg`.
 
-At power-on `runtrimui.sh` runs `boot.sh`: it bind-mounts the internal folders over their SD card paths
-(so nothing else changes), does the hardware set-up with SaranPod's own copy of the system helpers, starts SSH, then SaranPod.
-Neither NextUI nor the stock menu runs. A file named `saranpod-off` on the SD card switches it off and the Brick
-starts the normal way. It also starts without an SD card.
+Install: put the binaries in `/usr/saranpod/bin/`, the two paks and `data/` in `/usr/saranpod/`,
+fonts and the icon pack in `/mnt/UDISK/saranpod/{fonts,cuscon}` (linked from each pak's `res/`),
+`internal/boot.sh` and `internal/home.sh` in `/usr/saranpod/`, and `internal/runtrimui.sh` as
+`/usr/trimui/bin/runtrimui.sh` (keep the old one). `boot.sh` bind-mounts the internal folders over
+their SD card paths, so the programs' paths don't change.
+
+Safety: a file named `saranpod-off` on the SD card makes the Brick start the old way; if
+`saranpod-sshd` isn't listening within 3 s, dropbear from the SD card is started instead; ADB (stock)
+always starts first.
 
 ## Layout
 

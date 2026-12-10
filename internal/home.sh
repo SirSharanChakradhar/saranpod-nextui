@@ -30,7 +30,7 @@ while :; do
 
 	if [ -f "$NEXT" ]; then
 		# an app chosen in SaranPod
-		sh "$SYSTEM_PATH/bin/governor.sh" performance
+		saranpod-sysd cpu performance
 		CMD=$(cat "$NEXT"); rm -f "$NEXT"
 		eval "$CMD"
 		continue

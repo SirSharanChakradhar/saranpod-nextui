@@ -1,0 +1,15 @@
+[package]
+name = "saranpod-sshd"
+version = "0.1.0"
+edition = "2021"
+description = "Small SSH server for SaranPod OS: public-key login, shell with a terminal, commands, SFTP"
+
+[[bin]]
+name = "saranpod-sshd"
+path = "src/main.rs"
+
+[dependencies]
+libc = { workspace = true }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
+russh-sftp = { version = "4.0.0", features = ["raw-string"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync"] }

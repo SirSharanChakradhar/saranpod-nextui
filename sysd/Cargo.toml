@@ -1,0 +1,13 @@
+[package]
+name = "saranpod-sysd"
+version = "0.1.0"
+edition = "2021"
+description = "SaranPod system daemon: keys, mute switch, audio output, power, Wi-Fi/Bluetooth"
+
+[[bin]]
+name = "saranpod-sysd"
+path = "src/main.rs"
+
+[dependencies]
+saranpod-hw = { path = "../hw" }
+libc = { workspace = true }

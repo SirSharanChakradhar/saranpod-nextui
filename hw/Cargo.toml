@@ -1,0 +1,8 @@
+[package]
+name = "saranpod-hw"
+version = "0.1.0"
+edition = "2021"
+description = "TrimUI Brick hardware: settings, volume, backlight, display colour"
+
+[dependencies]
+libc = { workspace = true }

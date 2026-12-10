@@ -1,71 +1,32 @@
-//! Device glue: NextUI's libmsettings (volume, brightness), battery and Wi-Fi.
-use libloading::{Library, Symbol};
+//! Device glue: volume, backlight, audio output, battery and Wi-Fi, through saranpod-hw.
+use saranpod_hw as hw;
 
 pub struct Sys {
-    lib: Option<Library>,
     bt: std::cell::RefCell<(Option<std::time::Instant>, String)>,
-}
-
-fn read_int(p: &str) -> Option<i32> {
-    std::fs::read_to_string(p).ok()?.trim().parse().ok()
 }
 
 impl Sys {
     pub fn new() -> Sys {
-        let lib = unsafe { Library::new("/mnt/SDCARD/.system/tg5040/lib/libmsettings.so").or_else(|_| Library::new("libmsettings.so")).ok() };
-        if let Some(l) = &lib {
-            unsafe {
-                if let Ok(f) = l.get::<unsafe extern "C" fn()>(b"InitSettings\0") {
-                    f();
-                }
-            }
-        }
-        crate::log(&format!("libmsettings: {}", lib.is_some()));
-        let s = Sys { lib, bt: Default::default() };
-        // re-apply NextUI's volume so our ALSA stream uses the user's level
-        s.set_volume(s.volume());
-        s
+        Sys { bt: Default::default() }
     }
-    fn get(&self, name: &[u8]) -> Option<i32> {
-        let l = self.lib.as_ref()?;
-        unsafe {
-            let f: Symbol<unsafe extern "C" fn() -> i32> = l.get(name).ok()?;
-            Some(f())
-        }
-    }
-    fn set(&self, name: &[u8], v: i32) {
-        if let Some(l) = &self.lib {
-            unsafe {
-                if let Ok(f) = l.get::<unsafe extern "C" fn(i32)>(name) {
-                    f(v)
-                }
-            }
-        }
-    }
-    /// NextUI volume 0..20
+    /// Volume 0..20 of the output in use
     pub fn volume(&self) -> i32 {
-        self.get(b"GetVolume\0").unwrap_or(10)
+        hw::load().volume()
     }
     pub fn set_volume(&self, v: i32) {
-        self.set(b"SetVolume\0", v.clamp(0, 20));
+        hw::update(|s| s.set_volume(v));
     }
-    /// Screen off keeps audio running (NextUI does the same before sleeping).
+    /// Screen off keeps audio running.
     pub fn backlight(&self, on: bool) {
-        if on {
-            self.set(b"SetRawBrightness\0", 8);
-            let b = self.get(b"GetBrightness\0").unwrap_or(5);
-            self.set(b"SetBrightness\0", b);
-        } else {
-            self.set(b"SetRawBrightness\0", 0);
-        }
+        hw::backlight(on);
     }
     /// Where sound is going: (kind, name). kind: "speaker" | "headphones" | "bluetooth" | "usb".
     pub fn audio_out(&self) -> (&'static str, String) {
-        // NextUI msettings: GetAudioSink 0 = device, 1 = Bluetooth, 2 = USB DAC; GetJack = headphones in
-        match self.get(b"GetAudioSink\0").unwrap_or(0) {
-            1 => ("bluetooth", self.bt_name()),
-            2 => ("usb", "USB Audio".into()),
-            _ if self.get(b"GetJack\0").unwrap_or(0) == 1 => ("headphones", "Headphones".into()),
+        let s = hw::load();
+        match s.sink {
+            hw::SINK_BLUETOOTH => ("bluetooth", self.bt_name()),
+            hw::SINK_USB => ("usb", "USB Audio".into()),
+            _ if s.jack => ("headphones", "Headphones".into()),
             _ => ("speaker", "Brick Speaker".into()),
         }
     }
@@ -86,17 +47,15 @@ impl Sys {
         name
     }
 
-    /// NextUI brightness 0..10
+    /// Brightness 0..10
     pub fn brightness(&self) -> i32 {
-        self.get(b"GetBrightness\0").unwrap_or(5)
+        hw::load().brightness
     }
     pub fn set_brightness(&self, v: i32) {
-        self.set(b"SetBrightness\0", v.clamp(0, 10));
+        hw::update(|s| s.brightness = v.clamp(0, hw::BRIGHTNESS_MAX));
     }
     pub fn battery(&self) -> (u32, bool) {
-        let pct = read_int("/sys/class/power_supply/axp2202-battery/capacity").unwrap_or(0).max(0) as u32;
-        let chg = read_int("/sys/class/power_supply/axp2202-usb/online").unwrap_or(0) == 1;
-        (pct, chg)
+        hw::battery()
     }
     pub fn wifi(&self) -> bool {
         // connected = wlan0 is up with a carrier (the Brick has no /proc/net/wireless)
