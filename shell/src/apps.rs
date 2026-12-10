@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg";
 
 /// Widget keys that open a pop-up app.
-pub const APPS: [&str; 2] = ["speed", "lan"];
+pub const APPS: [&str; 3] = ["speed", "lan", "memos"];
 
 pub fn is_app(key: &str) -> bool {
     APPS.contains(&key)
@@ -67,9 +67,26 @@ pub struct Lan {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct Memo {
+    pub content: String,
+    pub created: i64, // unix seconds
+    pub pinned: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Memos {
+    pub loading: bool,
+    pub list: Vec<Memo>,
+    pub error: Option<String>,
+    pub when: Option<Instant>,
+    pub posted: Option<String>, // last post result to show
+}
+
 pub enum Msg {
     Speed(Speed),
     Lan(Lan),
+    Memos(Memos),
 }
 
 pub struct Apps {
@@ -80,12 +97,63 @@ pub struct Apps {
     pub sel: usize,
     pub speed: Speed,
     pub lan: Lan,
+    pub memos: Memos,
+    /// "Song — Artist" while music plays (set by the theme), for posting to Memos
+    pub now_playing: Option<String>,
+    confirm: Option<Instant>,
 }
 
 impl Apps {
     pub fn new() -> Apps {
         let (tx, rx) = channel();
-        Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default() }
+        let mut a = Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default(), memos: Memos::default(), now_playing: None, confirm: None };
+        a.fetch_memos(); // so the widget has something to show
+        a
+    }
+
+    fn fetch_memos(&mut self) {
+        let (Some(url), Some(tok)) = (self.cfg.get("memos_url").cloned(), self.cfg.get("memos_token").cloned()) else {
+            self.memos.error = Some("Add memos_url and memos_token to apps.cfg".into());
+            return;
+        };
+        if self.memos.loading {
+            return;
+        }
+        self.memos.loading = true;
+        let (tx, keep) = (self.tx.clone(), self.memos.clone());
+        std::thread::spawn(move || {
+            let mut m = keep;
+            m.loading = false;
+            match memos_list(&url, &tok) {
+                Ok(l) => {
+                    m.list = l;
+                    m.error = None;
+                    m.when = Some(Instant::now());
+                }
+                Err(e) => m.error = Some(e),
+            }
+            let _ = tx.send(Msg::Memos(m));
+        });
+    }
+
+    fn post_memo(&mut self, text: String) {
+        let (Some(url), Some(tok)) = (self.cfg.get("memos_url").cloned(), self.cfg.get("memos_token").cloned()) else { return };
+        let (tx, keep) = (self.tx.clone(), self.memos.clone());
+        self.memos.posted = Some("Posting…".into());
+        std::thread::spawn(move || {
+            let mut m = keep;
+            let body = serde_json::json!({ "content": text, "visibility": "PRIVATE" });
+            let r = ureq::post(&format!("{url}/api/v1/memos")).set("Authorization", &format!("Bearer {tok}")).timeout(Duration::from_secs(10)).send_json(body);
+            m.posted = Some(match r {
+                Ok(_) => "Posted to Memos".into(),
+                Err(e) => format!("Couldn't post: {}", short_err(&e.to_string())),
+            });
+            if let Ok(l) = memos_list(&url, &tok) {
+                m.list = l;
+                m.when = Some(Instant::now());
+            }
+            let _ = tx.send(Msg::Memos(m));
+        });
     }
 
     /// Take finished / progress results from the workers. True if anything changed.
@@ -96,6 +164,7 @@ impl Apps {
             match m {
                 Msg::Speed(s) => self.speed = s,
                 Msg::Lan(l) => self.lan = l,
+                Msg::Memos(m) => self.memos = m,
             }
         }
         changed
@@ -109,6 +178,10 @@ impl Apps {
         self.sel = 0;
         if k == "lan" && self.lan.devices.is_empty() && !self.lan.scanning {
             self.start_lan();
+        }
+        if k == "memos" {
+            self.memos.posted = None;
+            self.fetch_memos();
         }
     }
 
@@ -137,9 +210,24 @@ impl Apps {
         let Some(k) = self.open else { return };
         match b {
             B_B | B_MENU => self.open = None,
+            B_X if k == "memos" => {
+                // post what's playing (press twice to confirm)
+                let Some(np) = self.now_playing.clone() else {
+                    self.memos.posted = Some("Nothing is playing".into());
+                    return;
+                };
+                if self.confirm.map(|t| t.elapsed() < Duration::from_secs(3)).unwrap_or(false) {
+                    self.confirm = None;
+                    self.post_memo(format!("#nowplaying {np}"));
+                } else {
+                    self.confirm = Some(Instant::now());
+                    self.memos.posted = Some("Press X again to post what's playing".into());
+                }
+            }
             B_A | B_X | B_Y => match k {
                 "speed" => self.start_speed(),
                 "lan" => self.start_lan(),
+                "memos" => self.fetch_memos(),
                 _ => {}
             },
             _ => {}
@@ -147,6 +235,13 @@ impl Apps {
     }
 
     pub fn hat(&mut self, dx: i32, dy: i32) {
+        if self.open == Some("memos") {
+            let n = self.memos.list.len();
+            if n > 0 {
+                self.sel = (self.sel as i32 + dy).clamp(0, n as i32 - 1) as usize;
+            }
+            return;
+        }
         if self.open == Some("lan") {
             let n = self.lan.devices.len();
             let s = self.sel as i32 + dy * 2 + dx;
@@ -170,6 +265,7 @@ impl Apps {
         match k {
             "speed" => self.draw_speed(g, x, y, w, h, accent),
             "lan" => self.draw_lan(g, x, y, w, h),
+            "memos" => self.draw_memos(g, x, y, w, h),
             _ => {}
         }
         let act = match k {
@@ -177,11 +273,13 @@ impl Apps {
             "speed" => Some(if self.speed.when.is_some() { "Test Again" } else { "Start" }),
             "lan" if self.lan.scanning => None,
             "lan" => Some("Scan Again"),
+            "memos" => Some("Refresh"),
             _ => None,
         };
+        let left: &[(&str, &str)] = if k == "memos" && self.now_playing.is_some() { &[("X", "Post Now Playing")] } else { &[] };
         match act {
-            Some(a) => wd::hints(g, &[], &[("B", "Close"), ("A", a)]),
-            None => wd::hints(g, &[], &[("B", "Close")]),
+            Some(a) => wd::hints(g, left, &[("B", "Close"), ("A", a)]),
+            None => wd::hints(g, left, &[("B", "Close")]),
         }
     }
 
@@ -309,6 +407,55 @@ impl Apps {
         }
     }
 
+    fn draw_memos(&mut self, g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
+        let m = &self.memos;
+        let sub = if m.loading && m.list.is_empty() {
+            "Loading…".to_string()
+        } else if let Some(p) = &m.posted {
+            p.clone()
+        } else {
+            format!("{} recent notes", m.list.len())
+        };
+        Self::title(g, x + 16.0, y + 8.0, "memo", "Memos", &sub, 0xffff9f0a);
+        if let Some(e) = m.error.as_ref().filter(|_| m.list.is_empty()) {
+            let e = g.fit(F::Med, 20.0, e, w - 80.0);
+            g.text(F::Med, 20.0, &e, x + w / 2.0, y + h / 2.0, 0xffff453a, Align::Center);
+            return;
+        }
+        // cards: the selected one is shown in full, the others as 2 lines
+        let (cx, cw) = (x + 32.0, w - 64.0);
+        let mut cy = y + 112.0;
+        let bottom = y + h - 20.0;
+        let now = unix_now();
+        let first = self.sel.saturating_sub(1);
+        for (i, memo) in m.list.iter().enumerate().skip(first) {
+            if cy > bottom - 60.0 {
+                break;
+            }
+            let on = i == self.sel;
+            let max_lines = if on { 9 } else { 2 };
+            let lines = wrap(g, F::Med, 21.0, &memo.content, cw - 48.0, max_lines);
+            let ch = (36.0 + lines.len() as f32 * 28.0 + 14.0).min(bottom - cy);
+            if on {
+                g.focus(cx, cy, cw, ch, 22.0);
+            }
+            g.pill(cx, cy, cw, ch, 22.0, if on { 0x33ffffff } else { 0x14ffffff });
+            let when = rel_time(now - memo.created);
+            g.text(F::Semi, 16.0, &when, cx + 24.0, cy + 28.0, 0xffff9f0a, Align::Left);
+            if memo.pinned {
+                g.text(F::Semi, 16.0, "Pinned", cx + cw - 24.0, cy + 28.0, 0x99ffffff, Align::Right);
+            }
+            for (k, l) in lines.iter().enumerate() {
+                let ly = cy + 60.0 + k as f32 * 28.0;
+                if ly > cy + ch - 8.0 {
+                    break;
+                }
+                g.text(F::Med, 21.0, l, cx + 24.0, ly, 0xffffffff, Align::Left);
+            }
+            cy += ch + 12.0;
+        }
+    }
+
     /// The widget tile for an app (Widgets page and Home).
     pub fn tile(&self, g: &mut Gfx, key: &str, x: f32, y: f32, _w: f32, h: f32) {
         let pad = 22.0;
@@ -338,6 +485,26 @@ impl Apps {
                     }
                 }
             }
+            "memos" => {
+                let m = &self.memos;
+                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, 0xffff9f0a);
+                g.glyph("memo", x + pad + 16.0, y + pad + 16.0, 18.0, 0xffffffff);
+                g.text(F::Semi, 20.0, "Memos", x + pad + 42.0, y + pad + 23.0, 0xffffffff, Align::Left);
+                match m.list.first() {
+                    Some(memo) => {
+                        g.text(F::Semi, 16.0, &rel_time(unix_now() - memo.created), x + _w - pad, y + pad + 22.0, 0x99ffffff, Align::Right);
+                        let lines = wrap(g, F::Med, 21.0, &memo.content, _w - 2.0 * pad, ((h - 110.0) / 28.0).max(1.0) as usize);
+                        for (k, l) in lines.iter().enumerate() {
+                            g.text(F::Med, 21.0, l, x + pad, y + 88.0 + k as f32 * 28.0, 0xe6ffffff, Align::Left);
+                        }
+                    }
+                    None => {
+                        let t = if m.error.is_some() { "Not set up" } else { "Loading…" };
+                        g.text(F::Semi, 22.0, t, x + pad, y + h * 0.58, 0xccffffff, Align::Left);
+                    }
+                }
+                g.text(F::Med, 17.0, &format!("{} notes", m.list.len()), x + pad, y + h - 20.0, 0x80ffffff, Align::Left);
+            }
             "lan" => {
                 let l = &self.lan;
                 g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, 0xff0a84ff);
@@ -356,6 +523,86 @@ impl Apps {
             _ => {}
         }
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// "2026-12-10T08:18:51Z" → unix seconds.
+fn parse_time(t: &str) -> i64 {
+    let n = |a: usize, b: usize| t.get(a..b).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    let (y, m, d) = (n(0, 4), n(5, 7), n(8, 10));
+    // days from civil (Howard Hinnant)
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    days * 86400 + n(11, 13) * 3600 + n(14, 16) * 60 + n(17, 19)
+}
+
+fn rel_time(s: i64) -> String {
+    match s {
+        i64::MIN..=59 => "Just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        3600..=86399 => format!("{} h ago", s / 3600),
+        86400..=604799 => format!("{} days ago", s / 86400),
+        _ => format!("{} weeks ago", s / 604800),
+    }
+}
+
+/// Word-wrap `text` to `width`, at most `max` lines (the last one ends in … if cut).
+fn wrap(g: &mut Gfx, f: F, size: f32, text: &str, width: f32, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for para in text.lines() {
+        let para = para.trim();
+        if para.is_empty() {
+            continue;
+        }
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if g.fonts.width(f, size, &cand) <= width {
+                line = cand;
+            } else {
+                if !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+                line = word.to_string();
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    if out.len() > max {
+        out.truncate(max);
+        if let Some(l) = out.last_mut() {
+            *l = g.fit(f, size, &format!("{l} …"), width);
+        }
+    }
+    out.iter().map(|l| if g.fonts.width(f, size, l) > width { g.fit(f, size, l, width) } else { l.clone() }).collect()
+}
+
+fn memos_list(url: &str, tok: &str) -> Result<Vec<Memo>, String> {
+    let r = ureq::get(&format!("{url}/api/v1/memos?pageSize=20"))
+        .set("Authorization", &format!("Bearer {tok}"))
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| short_err(&e.to_string()))?;
+    let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
+    let list = v["memos"].as_array().cloned().unwrap_or_default();
+    Ok(list
+        .iter()
+        .map(|m| Memo {
+            content: m["content"].as_str().unwrap_or("").to_string(),
+            created: parse_time(m["createTime"].as_str().unwrap_or("")),
+            pinned: m["pinned"].as_bool().unwrap_or(false),
+        })
+        .collect())
 }
 
 fn ago(t: Instant) -> String {

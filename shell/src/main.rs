@@ -62,7 +62,7 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 11] = [
+const WIDGETS: [(&str, &str); 12] = [
     ("clock", "Clock"),
     ("world", "World Clock"),
     ("calendar", "Calendar"),
@@ -74,11 +74,12 @@ const WIDGETS: [(&str, &str); 11] = [
     ("system", "System"),
     ("speed", "Speed Test"),
     ("lan", "LAN Devices"),
+    ("memos", "Memos"),
 ];
 const NW: usize = WIDGETS.len();
 /// Widgets page grid: 4 square cells a row; small widgets take 1 cell, medium ones 2 (like iOS).
 const WCOLS: usize = 4;
-const WLAYOUT: [(&str, usize); 11] = [
+const WLAYOUT: [(&str, usize); 12] = [
     ("calendar", 2),
     ("battery", 1),
     ("wifi", 1),
@@ -86,6 +87,7 @@ const WLAYOUT: [(&str, usize); 11] = [
     ("system", 2),
     ("speed", 1),
     ("lan", 1),
+    ("memos", 2),
     ("clock", 1),
     ("world", 1),
     ("analog", 1),
@@ -2118,6 +2120,7 @@ fn main() {
             }
             app.music = ns;
         }
+        app.apps.now_playing = app.music.song.as_ref().map(|s| format!("{} — {}", s.title, s.artist));
         if app.apps.poll() {
             dirty = true;
         }
