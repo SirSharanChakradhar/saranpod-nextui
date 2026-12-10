@@ -39,7 +39,9 @@ echo 243 > /sys/class/gpio/export; echo -n in > /sys/class/gpio/gpio243/directio
 syslogd -S
 export LD_LIBRARY_PATH="$SYSTEM_PATH/lib:/usr/trimui/lib:$LD_LIBRARY_PATH"
 export PATH="$SYSTEM_PATH/bin:/usr/trimui/bin:$PATH"
-echo 0 > /sys/class/led_anim/max_scale; echo 0 > /sys/class/led_anim/max_scale_lr; echo 0 > /sys/class/led_anim/max_scale_f1f2
+# LEDs off: no effects, black frame, zero brightness
+L=/sys/class/led_anim; for k in l r m lr f1 f2; do echo 0 > $L/effect_$k; done; echo 0 > $L/effect_enable; echo 0 > $L/anim_frames_enable
+echo "000000 000000 000000 000000 000000 000000 000000" > $L/frame_hex; echo 0 > $L/max_scale; echo 0 > $L/max_scale_lr; echo 0 > $L/max_scale_f1f2
 trimui_inputd &
 sh "$SYSTEM_PATH/bin/governor.sh" auto
 keymon.elf &
