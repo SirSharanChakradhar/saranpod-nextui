@@ -112,6 +112,21 @@ how the plan usage reaches it). On the Brick, open Claude and press Y ("Answer h
 The hook never allows anything by itself. If the bridge isn't running, the Brick isn't
 answering, or nobody answers in 90 seconds, Claude Code shows its normal prompt.
 
+## Run from internal memory (optional, Brick)
+
+The Brick's stock system lives on its 8 GB internal memory; NextUI and SaranPod normally run from the
+SD card, which can be very slow to write. `internal/` moves SaranPod onto internal memory:
+
+- copy `SaranPod.pak`, `SaranPod Music.pak`, `SSH Server.pak`, `.userdata/tg5040/SaranPod` and NextUI's
+  `.system/tg5040` (bin, lib, etc) to `/usr/saranpod/` (`data/`, `system/`)
+- install `internal/boot.sh` and `internal/home.sh` in `/usr/saranpod/`, and `internal/runtrimui.sh` as
+  `/usr/trimui/bin/runtrimui.sh` (keep the old one)
+
+At power-on `runtrimui.sh` runs `boot.sh`: it bind-mounts the internal folders over their SD card paths
+(so nothing else changes), does NextUI's hardware set-up, starts SSH, then SaranPod. Games still open
+NextUI's menu from the SD card. A file named `saranpod-off` on the SD card switches it off and the Brick
+starts the normal way. It also starts without an SD card (no games then).
+
 ## Layout
 
 | Folder | What |
