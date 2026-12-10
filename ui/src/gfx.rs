@@ -1064,6 +1064,22 @@ pub fn backdrop(cover: &Pixmap) -> Pixmap {
     big
 }
 
+/// The album art stretched over the whole screen, softly blurred and only lightly faded
+/// (the "Saran" Now Playing background).
+pub fn soft_backdrop(cover: &Pixmap) -> Pixmap {
+    let (sw, sh) = (160u32, 120u32);
+    let mut small = Pixmap::new(sw, sh).unwrap();
+    let s = (sw as f32 / cover.width() as f32).max(sh as f32 / cover.height() as f32);
+    let tx = (sw as f32 - cover.width() as f32 * s) / 2.0;
+    let ty = (sh as f32 - cover.height() as f32 * s) / 2.0;
+    small.draw_pixmap(0, 0, cover.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(s, 0.0, 0.0, s, tx, ty), None);
+    blur(&mut small, 3);
+    let mut big = Pixmap::new(W, H).unwrap();
+    big.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(W as f32 / sw as f32, H as f32 / sh as f32), None);
+    big.fill_rect(Rect::from_xywh(0.0, 0.0, W as f32, H as f32).unwrap(), &paint(0x2e000000), Transform::identity(), None);
+    big
+}
+
 /// Average colour of an image (for backgrounds that match the artwork).
 pub fn avg_color(img: &Pixmap) -> u32 {
     let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);

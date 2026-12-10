@@ -195,6 +195,25 @@ fn waveform(g: &mut Gfx, st: &State, x: f32, cy: f32, h: f32, c: u32) {
     }
 }
 
+/// The soft full-screen artwork background, made once per cover.
+fn soft_bg(art: &Pixmap) -> std::rc::Rc<Pixmap> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(usize, std::rc::Rc<Pixmap>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let key = art.data().as_ptr() as usize ^ (art.width() as usize) << 1 ^ art.data().get(art.data().len() / 2).copied().unwrap_or(0) as usize;
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((k, p)) = c.as_ref() {
+            if *k == key {
+                return p.clone();
+            }
+        }
+        let p = std::rc::Rc::new(gfx::soft_backdrop(art));
+        *c = Some((key, p.clone()));
+        p
+    })
+}
+
 /// Lighten a dark artwork colour into a readable tint.
 fn tint(art: Option<&Pixmap>, fallback: u32) -> u32 {
     match art {
@@ -318,9 +337,16 @@ pub fn draw(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
         }
         // ---- Saran: the blue iPod screen. Artwork melts into a background of its own colour.
         4 => {
+            // background: the album art itself, blurred and faded (no flat colour)
             let base = np.art.map(|a| gfx::shade(gfx::avg_color(a), 0.72)).unwrap_or(0xff1d3a55);
-            g.fill(base);
-            g.vgradient(0.0, hf * 0.45, wf, hf * 0.55, base & 0x00ffffff, gfx::shade(base, 0.62));
+            match np.art {
+                Some(img) => {
+                    let bg = soft_bg(img);
+                    g.blit(&bg);
+                    g.vgradient(0.0, hf * 0.6, wf, hf * 0.4, 0x00000000, 0x40000000);
+                }
+                None => g.fill(base),
+            }
             match np.art {
                 Some(img) => g.faded_art(img, 0.0, 70.0, 500.0, 0.5, 0.42),
                 None => g.note(220.0, 300.0, 150.0, 0x40ffffff),
