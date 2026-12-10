@@ -296,3 +296,36 @@ pub fn backdrop(g: &mut Gfx, img: Option<&Pixmap>, accent: u32, shade: u32) {
         }
     }
 }
+
+/// Word-wrap `text` to `width`, at most `max` lines (the last one ends in … if cut).
+pub fn wrap(g: &mut Gfx, f: F, size: f32, text: &str, width: f32, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for para in text.lines() {
+        let para = para.trim();
+        if para.is_empty() {
+            continue;
+        }
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if g.fonts.width(f, size, &cand) <= width {
+                line = cand;
+            } else {
+                if !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+                line = word.to_string();
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    if out.len() > max {
+        out.truncate(max);
+        if let Some(l) = out.last_mut() {
+            *l = g.fit(f, size, &format!("{l} …"), width);
+        }
+    }
+    out.iter().map(|l| if g.fonts.width(f, size, l) > width { g.fit(f, size, l, width) } else { l.clone() }).collect()
+}

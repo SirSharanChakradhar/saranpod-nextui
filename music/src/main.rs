@@ -379,6 +379,8 @@ fn main() {
     let mut last_draw = Instant::now() - Duration::from_secs(10);
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut dirty = true;
+    // Claude Code questions pop up here too
+    let mut claude = saranpod_ui::claude::Watcher::start();
     'run: loop {
         let mut moves: Vec<i32> = vec![];
         let first = events.wait_event_timeout(if screen_on { 16 } else { 250 });
@@ -392,6 +394,8 @@ fn main() {
                     screen_on = !screen_on;
                     app.sys.backlight(screen_on);
                 }
+                Event::JoyButtonDown { button_idx, .. } if screen_on && claude.as_mut().map(|w| w.button(button_idx)).unwrap_or(false) => {}
+                Event::JoyHatMotion { .. } if screen_on && claude.as_ref().and_then(|w| w.alert()).is_some() => {}
                 Event::JoyButtonDown { button_idx, .. } if screen_on => match button_idx {
                     B_A => {
                         if app.now {
@@ -557,6 +561,15 @@ fn main() {
             }
         }
 
+        if let Some(w) = claude.as_mut() {
+            if w.poll() {
+                dirty = true;
+            }
+            if std::mem::take(&mut w.wake) && !screen_on {
+                screen_on = true;
+                app.sys.backlight(true);
+            }
+        }
         if !screen_on {
             continue;
         }
@@ -581,6 +594,9 @@ fn main() {
         }
         if let Some((s, _)) = app.toast.clone() {
             wd::toast(&mut g, &s);
+        }
+        if let Some(w) = claude.as_ref() {
+            w.draw_alert(&mut g);
         }
         g.maybe_shot();
         tex.update(None, g.px.data(), (W * 4) as usize).ok();

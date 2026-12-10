@@ -1746,6 +1746,10 @@ fn main() {
                     app.sys.backlight(screen_on);
                 }
                 Event::JoyButtonDown { button_idx, .. } if screen_on => {
+                    // a question from Claude comes first, on any screen
+                    if app.apps.watcher.as_mut().map(|w| w.button(button_idx)).unwrap_or(false) {
+                        continue;
+                    }
                     // an open pop-up app takes every button
                     if app.apps.open.is_some() {
                         app.apps.button(button_idx);
@@ -1982,6 +1986,9 @@ fn main() {
                         _ => 0,
                     };
                     held = None;
+                    if app.apps.watcher.as_ref().and_then(|w| w.alert()).is_some() {
+                        continue;
+                    }
                     if app.apps.open.is_some() {
                         app.apps.hat(dx, dy);
                         continue;
@@ -2129,9 +2136,9 @@ fn main() {
         if app.apps.poll() {
             dirty = true;
         }
-        if app.apps.wake {
+        let wake = app.apps.watcher.as_mut().map(|w| std::mem::take(&mut w.wake)).unwrap_or(false);
+        if wake {
             // Claude is asking something: wake the screen so it can be answered
-            app.apps.wake = false;
             if !screen_on {
                 screen_on = true;
                 app.sys.backlight(true);
@@ -2184,6 +2191,9 @@ fn main() {
         if app.apps.open.is_some() {
             let accent = app.theme.accent;
             app.apps.draw(&mut g, accent);
+        }
+        if let Some(w) = app.apps.watcher.as_ref() {
+            w.draw_alert(&mut g);
         }
         if let Some((s, _)) = app.toast.clone() {
             wd::toast(&mut g, &s);

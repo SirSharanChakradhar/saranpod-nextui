@@ -832,6 +832,7 @@ dependencies = [
  "sdl2",
  "serde_json",
  "tiny-skia",
+ "ureq",
 ]
 
 [[package]]
