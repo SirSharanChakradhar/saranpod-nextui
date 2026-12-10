@@ -26,21 +26,7 @@ while :; do
 	fi
 	fails=0
 
-	if [ -f /tmp/saranpod_games ]; then
-		# NextUI's own menu for games; leaving it (or picking SaranPod) comes back here
-		while :; do
-			rm -f "$NEXT"
-			nextui.elf > "$LOGS_PATH/nextui.txt" 2>&1
-			[ -f /tmp/poweroff ] || [ -f /tmp/reboot ] && exit 0
-			[ -f "$NEXT" ] || break
-			grep -q "SaranPod.pak" "$NEXT" && break
-			sh "$SYSTEM_PATH/bin/governor.sh" performance
-			CMD=$(cat "$NEXT"); rm -f "$NEXT"
-			eval "$CMD"
-		done
-		rm -f "$NEXT"
-		continue
-	fi
+	rm -f /tmp/saranpod_games   # no NextUI: Games does nothing until SaranPod has its own
 
 	if [ -f "$NEXT" ]; then
 		# an app chosen in SaranPod

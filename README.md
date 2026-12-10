@@ -123,9 +123,9 @@ SD card, which can be very slow to write. `internal/` moves SaranPod onto intern
   `/usr/trimui/bin/runtrimui.sh` (keep the old one)
 
 At power-on `runtrimui.sh` runs `boot.sh`: it bind-mounts the internal folders over their SD card paths
-(so nothing else changes), does NextUI's hardware set-up, starts SSH, then SaranPod. Games still open
-NextUI's menu from the SD card. A file named `saranpod-off` on the SD card switches it off and the Brick
-starts the normal way. It also starts without an SD card (no games then).
+(so nothing else changes), does the hardware set-up with SaranPod's own copy of the system helpers, starts SSH, then SaranPod.
+Neither NextUI nor the stock menu runs. A file named `saranpod-off` on the SD card switches it off and the Brick
+starts the normal way. It also starts without an SD card.
 
 ## Layout
 

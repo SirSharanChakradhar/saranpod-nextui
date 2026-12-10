@@ -1,6 +1,6 @@
 #!/bin/sh
 # SaranPod, started from the Brick's internal memory (installed as /usr/saranpod/boot.sh).
-# Called by /usr/trimui/bin/runtrimui.sh. Does NextUI's hardware set-up, then SaranPod.
+# Called by /usr/trimui/bin/runtrimui.sh: kernel -> stock services -> this -> SaranPod. No NextUI, no stock menu.
 # Exit 1 (before anything is started) hands over to the normal NextUI start-up from the SD card.
 # Off switch: put a file named "saranpod-off" on the SD card.
 SP=/usr/saranpod
@@ -11,12 +11,8 @@ echo "saranpod boot $(cut -d' ' -f1 /proc/uptime)"
 
 export PLATFORM="tg5040"
 export SDCARD_PATH="/mnt/SDCARD"
-# NextUI's own files: from the SD card when it's there (so NextUI updates apply), else the internal copy
-if [ -x "$SDCARD_PATH/.system/$PLATFORM/bin/keymon.elf" ]; then
-	export SYSTEM_PATH="$SDCARD_PATH/.system/$PLATFORM"
-else
-	export SYSTEM_PATH="$SP/system"
-fi
+# system helpers (buttons, volume, battery, audio, Wi-Fi/BT set-up): SaranPod's own internal copy
+export SYSTEM_PATH="$SP/system"
 export BIOS_PATH="$SDCARD_PATH/Bios" ROMS_PATH="$SDCARD_PATH/Roms" SAVES_PATH="$SDCARD_PATH/Saves" CHEATS_PATH="$SDCARD_PATH/Cheats"
 export CORES_PATH="$SYSTEM_PATH/cores"
 export USERDATA_PATH="$SDCARD_PATH/.userdata/$PLATFORM"
@@ -55,29 +51,17 @@ wifi=$(nextval.elf wifi | sed -n 's/.*"wifi": \([0-9]*\).*/\1/p')
 cp -f "$SYSTEM_PATH/etc/wifi/wifi_init.sh" /etc/wifi/wifi_init.sh
 if [ "$wifi" = "0" ]; then /etc/wifi/wifi_init.sh stop >/dev/null 2>&1 & else /etc/wifi/wifi_init.sh start >/dev/null 2>&1 & fi
 
-# 3. start-on-boot apps (SSH); without an SD card, SSH directly
-if [ -x "$USERDATA_PATH/auto.sh" ]; then "$USERDATA_PATH/auto.sh"; else "$T/SSH Server.pak/bin/on-boot"; fi
+# 3. SSH
+"$T/SSH Server.pak/bin/on-boot"
 
-# 4. SaranPod, forever. Choosing NextUI (or 3 quick crashes) opens NextUI's menu; leaving it returns here.
-NEXT=/tmp/next
+# 4. SaranPod, forever. No other menu: if it ever stops, it is started again.
 cd "$SP"
 while :; do
 	[ -f /tmp/poweroff ] && { poweroff_next; exit 0; }
 	[ -f /tmp/reboot ] && { reboot_next; exit 0; }
+	rm -f /tmp/saranpod_games /tmp/saranpod_exit /tmp/next
 	"$SP/home.sh"
 	[ -f /tmp/poweroff ] && { poweroff_next; exit 0; }
 	[ -f /tmp/reboot ] && { reboot_next; exit 0; }
-	command -v nextui.elf >/dev/null || { sleep 2; continue; }   # no NextUI (no SD card): back to SaranPod
-	touch /tmp/nextui_exec
-	while [ -f /tmp/nextui_exec ]; do
-		rm -f "$NEXT"
-		nextui.elf > "$LOGS_PATH/nextui.txt" 2>&1
-		[ -f /tmp/poweroff ] || [ -f /tmp/reboot ] && break
-		[ -f "$NEXT" ] || break
-		grep -q "SaranPod.pak" "$NEXT" && break      # picked SaranPod in NextUI
-		sh "$SYSTEM_PATH/bin/governor.sh" performance
-		CMD=$(cat "$NEXT"); rm -f "$NEXT"
-		eval "$CMD"
-	done
-	rm -f "$NEXT" /tmp/nextui_exec
+	sleep 1
 done
