@@ -256,8 +256,15 @@ pub fn set_raw_brightness(raw: i32) {
 }
 
 /// Backlight back on at the saved level, or off.
+/// From fully off the panel needs a nudge (8) before a very low level, or it stays dark.
 pub fn backlight(on: bool) {
-    set_raw_brightness(if on { brightness_raw(load().brightness) } else { 0 });
+    if on {
+        set_raw_brightness(8);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        set_raw_brightness(brightness_raw(load().brightness));
+    } else {
+        set_raw_brightness(0);
+    }
 }
 
 fn put(path: &str, v: i32) {
