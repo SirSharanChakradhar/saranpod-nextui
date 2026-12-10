@@ -213,12 +213,23 @@ fn asoundrc() -> String {
     format!("{}/.asoundrc", std::env::var("HOME").unwrap_or_else(|_| "/root".into()))
 }
 
-/// Address of a connected Bluetooth device, if any.
+/// Address of connected Bluetooth headphones/speakers, if any. Other connected devices
+/// (a phone, a TV, a controller) must not take the sound away from the Brick.
 fn bt_connected() -> Option<String> {
-    if !running("bluealsa") {
+    // the kernel adds hci0:<handle> for each live connection; checking that is far cheaper
+    // than asking the Bluetooth tools every few seconds
+    let any = fs::read_dir("/sys/class/bluetooth").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().contains(':'))).unwrap_or(false);
+    if !any || !running("bluealsa") {
         return None;
     }
-    run("hcitool", &["con"]).split_whitespace().find(|w| w.len() == 17 && w.matches(':').count() == 5).map(String::from)
+    run("hcitool", &["con"])
+        .split_whitespace()
+        .filter(|w| w.len() == 17 && w.matches(':').count() == 5)
+        .find(|mac| {
+            let info = run("bluetoothctl", &["info", mac]);
+            info.contains("Connected: yes") && info.contains("Audio Sink")
+        })
+        .map(String::from)
 }
 
 /// Pick the output: USB DAC, else Bluetooth headphones, else the Brick itself.
@@ -256,24 +267,26 @@ struct InputEvent {
     value: i32,
 }
 
-fn open_inputs() -> Vec<fs::File> {
-    let mut v = vec![];
+/// Open every input device not open yet (devices can appear after start-up).
+fn open_inputs(have: &mut Vec<(std::path::PathBuf, fs::File)>) {
     if let Ok(d) = fs::read_dir("/dev/input") {
         for e in d.flatten() {
-            if e.file_name().to_string_lossy().starts_with("event") {
+            let p = e.path();
+            if e.file_name().to_string_lossy().starts_with("event") && !have.iter().any(|(q, _)| *q == p) {
                 use std::os::unix::fs::OpenOptionsExt;
-                if let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(e.path()) {
-                    v.push(f);
+                if let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&p) {
+                    have.push((p, f));
                 }
             }
         }
     }
-    v
 }
 
 /// Is the headphone plug in? (asks the kernel for the switch state)
 fn jack_in() -> bool {
-    for f in open_inputs() {
+    let mut v = vec![];
+    open_inputs(&mut v);
+    for (_, f) in v {
         let mut bits = [0u8; 8];
         // EVIOCGSW(len) = _IOC(_IOC_READ, 'E', 0x1b, len)
         let req = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45 << 8) | 0x1b;
@@ -319,8 +332,8 @@ fn daemon() {
         bluetooth(s.bluetooth);
     });
 
-    let inputs = open_inputs();
-    let mut pfds: Vec<libc::pollfd> = inputs.iter().map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+    let mut inputs = vec![];
+    open_inputs(&mut inputs);
     let (mut menu, mut select) = (false, false);
     // held volume key: (direction, next repeat)
     let mut held: Option<(i32, Instant)> = None;
@@ -331,16 +344,24 @@ fn daemon() {
     let mut sink = -1;
 
     loop {
-        unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, 50) };
+        let mut pfds: Vec<libc::pollfd> = inputs.iter().map(|(_, f)| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+        // wake often only while a volume key is held (auto-repeat); otherwise 5 times a second
+        let wait = if held.is_some() { 50 } else { 200 };
+        unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, wait) };
         let now = Instant::now();
         // anything that queued up while the device slept is stale
         let stale = now.duration_since(last) > Duration::from_secs(1);
         last = now;
-        for (i, f) in inputs.iter().enumerate() {
+        // a device that went away reports an error forever: close it (or poll would spin)
+        let gone: Vec<usize> = (0..pfds.len()).filter(|&i| pfds[i].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0).collect();
+        for &i in gone.iter().rev() {
+            inputs.remove(i);
+            pfds.remove(i);
+        }
+        for (i, (_, f)) in inputs.iter().enumerate() {
             if pfds[i].revents == 0 {
                 continue;
             }
-            pfds[i].revents = 0;
             let mut ev: InputEvent = unsafe { std::mem::zeroed() };
             let sz = std::mem::size_of::<InputEvent>();
             while unsafe { libc::read(f.as_raw_fd(), &mut ev as *mut _ as *mut libc::c_void, sz) } == sz as isize {
@@ -393,7 +414,8 @@ fn daemon() {
             }
         }
         if now >= next_sink {
-            next_sink = now + Duration::from_secs(2);
+            next_sink = now + Duration::from_secs(3);
+            open_inputs(&mut inputs);
             let (k, rc) = detect_sink();
             if k != sink {
                 sink = k;
