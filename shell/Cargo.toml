@@ -10,3 +10,6 @@ tiny-skia.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+rsa = "0.9"
+sha1 = { version = "0.10", features = ["oid"] }
+rand = "0.8"

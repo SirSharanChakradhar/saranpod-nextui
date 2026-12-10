@@ -2,6 +2,7 @@
 // Games are launched through NextUI's own emulator paks; NextUI themes (Aesthetics /
 // NextUI-Themes) provide console art and wallpapers. Music comes from SaranPod Music's
 // background service, which keeps playing while you browse.
+mod adb;
 mod apps;
 
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
@@ -62,7 +63,7 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 12] = [
+const WIDGETS: [(&str, &str); 13] = [
     ("clock", "Clock"),
     ("world", "World Clock"),
     ("calendar", "Calendar"),
@@ -75,11 +76,12 @@ const WIDGETS: [(&str, &str); 12] = [
     ("speed", "Speed Test"),
     ("lan", "LAN Devices"),
     ("memos", "Memos"),
+    ("tv", "TV Remote"),
 ];
 const NW: usize = WIDGETS.len();
 /// Widgets page grid: 4 square cells a row; small widgets take 1 cell, medium ones 2 (like iOS).
 const WCOLS: usize = 4;
-const WLAYOUT: [(&str, usize); 12] = [
+const WLAYOUT: [(&str, usize); 13] = [
     ("calendar", 2),
     ("battery", 1),
     ("wifi", 1),
@@ -88,6 +90,7 @@ const WLAYOUT: [(&str, usize); 12] = [
     ("speed", 1),
     ("lan", 1),
     ("memos", 2),
+    ("tv", 2),
     ("clock", 1),
     ("world", 1),
     ("analog", 1),

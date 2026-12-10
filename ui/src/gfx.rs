@@ -360,6 +360,24 @@ impl Gfx {
             self.fill_path(pb, c);
         }
     }
+    /// Open arrowhead pointing "up", "down", "left" or "right", `s` = size.
+    pub fn arrow(&mut self, cx: f32, cy: f32, s: f32, c: u32, dir: &str) {
+        let (ax, ay) = match dir {
+            "up" => (0.0, -1.0),
+            "down" => (0.0, 1.0),
+            "left" => (-1.0, 0.0),
+            _ => (1.0, 0.0),
+        };
+        // tip at +dir, arms back and to the sides
+        let (px, py) = (-ay, ax);
+        let h = s * 0.45;
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - ax * h * 0.6 + px * h, cy - ay * h * 0.6 + py * h);
+        pb.line_to(cx + ax * h * 0.6, cy + ay * h * 0.6);
+        pb.line_to(cx - ax * h * 0.6 - px * h, cy - ay * h * 0.6 - py * h);
+        self.stroke(pb, (s * 0.16).max(2.5), c);
+    }
+
     pub fn chevron(&mut self, cx: f32, cy: f32, c: u32) {
         let mut pb = PathBuilder::new();
         pb.move_to(cx - 4.0, cy - 9.0);

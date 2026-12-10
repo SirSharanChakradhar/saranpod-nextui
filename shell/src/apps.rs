@@ -4,7 +4,8 @@
 //!
 //! Addresses and tokens live in a config file on the SD card (never in the source):
 //!   /mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg
-use crate::{B_A, B_B, B_MENU, B_X, B_Y};
+use crate::adb;
+use crate::{B_A, B_B, B_L1, B_MENU, B_R1, B_SELECT, B_START, B_X, B_Y};
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::widgets as wd;
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg";
 
 /// Widget keys that open a pop-up app.
-pub const APPS: [&str; 3] = ["speed", "lan", "memos"];
+pub const APPS: [&str; 4] = ["speed", "lan", "memos", "tv"];
 
 pub fn is_app(key: &str) -> bool {
     APPS.contains(&key)
@@ -83,10 +84,19 @@ pub struct Memos {
     pub posted: Option<String>, // last post result to show
 }
 
+#[derive(Clone, Default)]
+pub struct Tv {
+    pub name: String,
+    pub status: String,
+    pub connected: bool,
+    pub asking: bool, // the TV is showing "Allow USB debugging?"
+}
+
 pub enum Msg {
     Speed(Speed),
     Lan(Lan),
     Memos(Memos),
+    Tv(Tv),
 }
 
 pub struct Apps {
@@ -101,12 +111,15 @@ pub struct Apps {
     /// "Song — Artist" while music plays (set by the theme), for posting to Memos
     pub now_playing: Option<String>,
     confirm: Option<Instant>,
+    pub tv: Tv,
+    tv_keys: Option<Sender<u32>>,
+    flash: Option<(&'static str, Instant)>, // remote button just pressed
 }
 
 impl Apps {
     pub fn new() -> Apps {
         let (tx, rx) = channel();
-        let mut a = Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default(), memos: Memos::default(), now_playing: None, confirm: None };
+        let mut a = Apps { cfg: load_cfg(), tx, rx, open: None, sel: 0, speed: Speed::default(), lan: Lan::default(), memos: Memos::default(), now_playing: None, confirm: None, tv: Tv::default(), tv_keys: None, flash: None };
         a.fetch_memos(); // so the widget has something to show
         a
     }
@@ -165,6 +178,7 @@ impl Apps {
                 Msg::Speed(s) => self.speed = s,
                 Msg::Lan(l) => self.lan = l,
                 Msg::Memos(m) => self.memos = m,
+                Msg::Tv(t) => self.tv = t,
             }
         }
         changed
@@ -182,6 +196,34 @@ impl Apps {
         if k == "memos" {
             self.memos.posted = None;
             self.fetch_memos();
+        }
+        if k == "tv" {
+            self.start_tv();
+        }
+    }
+
+    fn start_tv(&mut self) {
+        if self.tv_keys.is_some() {
+            return;
+        }
+        let Some(addr) = self.cfg.get("tv").cloned() else {
+            self.tv.status = "Add tv=<address>:5555 to apps.cfg".into();
+            return;
+        };
+        let addr = if addr.contains(':') { addr } else { format!("{addr}:5555") };
+        let (ktx, krx) = channel();
+        self.tv_keys = Some(ktx);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || tv_worker(addr, tx, krx));
+    }
+
+    fn tv_key(&mut self, code: u32, label: &'static str) {
+        self.flash = Some((label, Instant::now()));
+        if let Some(k) = &self.tv_keys {
+            if k.send(code).is_err() {
+                self.tv_keys = None;
+                self.start_tv();
+            }
         }
     }
 
@@ -208,6 +250,22 @@ impl Apps {
     /// A button while a pop-up is open. Returns false if the pop-up was closed.
     pub fn button(&mut self, b: u8) {
         let Some(k) = self.open else { return };
+        if k == "tv" {
+            // the Brick becomes the TV remote; MENU closes it
+            match b {
+                B_MENU => self.open = None,
+                B_A => self.tv_key(23, "ok"),
+                B_B => self.tv_key(4, "back"),
+                B_Y => self.tv_key(3, "home"),
+                B_X => self.tv_key(85, "play"),
+                B_L1 => self.tv_key(25, "vol-"),
+                B_R1 => self.tv_key(24, "vol+"),
+                B_START => self.tv_key(82, "menu"),
+                B_SELECT => self.tv_key(164, "mute"),
+                _ => {}
+            }
+            return;
+        }
         match b {
             B_B | B_MENU => self.open = None,
             B_X if k == "memos" => {
@@ -235,6 +293,16 @@ impl Apps {
     }
 
     pub fn hat(&mut self, dx: i32, dy: i32) {
+        if self.open == Some("tv") {
+            match (dx, dy) {
+                (0, -1) => self.tv_key(19, "up"),
+                (0, 1) => self.tv_key(20, "down"),
+                (-1, 0) => self.tv_key(21, "left"),
+                (1, 0) => self.tv_key(22, "right"),
+                _ => {}
+            }
+            return;
+        }
         if self.open == Some("memos") {
             let n = self.memos.list.len();
             if n > 0 {
@@ -266,6 +334,11 @@ impl Apps {
             "speed" => self.draw_speed(g, x, y, w, h, accent),
             "lan" => self.draw_lan(g, x, y, w, h),
             "memos" => self.draw_memos(g, x, y, w, h),
+            "tv" => {
+                self.draw_tv(g, x, y, w, h);
+                wd::hints(g, &[("MENU", "Close"), ("Y", "Home"), ("X", "Play")], &[("B", "Back"), ("A", "OK")]);
+                return;
+            }
             _ => {}
         }
         let act = match k {
@@ -407,6 +480,69 @@ impl Apps {
         }
     }
 
+    fn draw_tv(&mut self, g: &mut Gfx, x: f32, y: f32, w: f32, _h: f32) {
+        let t = &self.tv;
+        let name = if t.name.is_empty() { "TV Remote".to_string() } else { t.name.clone() };
+        let sub = if t.status.is_empty() { "Connecting…".to_string() } else { t.status.clone() };
+        Self::title(g, x + 16.0, y + 8.0, "tv", &name, &sub, if t.connected { 0xff30d158 } else { 0xff8e8e93 });
+        let lit = |k: &str| self.flash.map(|(l, at)| l == k && at.elapsed() < Duration::from_millis(220)).unwrap_or(false);
+        let key_bg = |on: bool| if on { 0xe6ffffff } else { 0x26ffffff };
+        let key_fg = |on: bool| if on { 0xff1c1c1e } else { 0xffffffff };
+        // D-pad ring with OK in the middle
+        let (cx, cy, r) = (x + 250.0, y + 340.0, 170.0);
+        g.circle(cx, cy, r, 0x1fffffff);
+        for (k, dx, dy) in [("up", 0.0, -1.0), ("down", 0.0, 1.0), ("left", -1.0, 0.0), ("right", 1.0, 0.0)] {
+            let (px, py) = (cx + dx * r * 0.68, cy + dy * r * 0.68);
+            if lit(k) {
+                g.circle(px, py, 40.0, 0x59ffffff);
+            }
+            g.arrow(px, py, 22.0, 0xe6ffffff, k);
+        }
+        g.circle(cx, cy, r * 0.42, key_bg(lit("ok")));
+        g.text(F::Bold, 28.0, "OK", cx, cy + 10.0, key_fg(lit("ok")), Align::Center);
+        // buttons on the right
+        let bx = x + 520.0;
+        let rows: [[(&str, &str, &str); 3]; 2] = [
+            [("back", "Back", "B"), ("home", "Home", "Y"), ("play", "Play", "X")],
+            [("menu", "Menu", "START"), ("mute", "Mute", "SELECT"), ("", "", "")],
+        ];
+        for (ri, row) in rows.iter().enumerate() {
+            for (ci, (k, label, btn)) in row.iter().enumerate() {
+                if k.is_empty() {
+                    continue;
+                }
+                let (px, py) = (bx + ci as f32 * 124.0 + 50.0, y + 200.0 + ri as f32 * 140.0);
+                g.circle(px, py, 46.0, key_bg(lit(k)));
+                let gl = match *k {
+                    "home" => "apps",
+                    "play" => "now",
+                    "menu" => "sliders",
+                    "mute" => "speaker",
+                    _ => "",
+                };
+                if gl.is_empty() {
+                    g.arrow(px, py, 24.0, key_fg(lit(k)), "left");
+                } else {
+                    g.glyph(gl, px, py, 30.0, key_fg(lit(k)));
+                }
+                g.text(F::Semi, 18.0, label, px, py + 76.0, 0xccffffff, Align::Center);
+                g.text(F::Med, 15.0, btn, px, py + 98.0, 0x80ffffff, Align::Center);
+            }
+        }
+        // volume rocker
+        let (vx, vy, vw) = (bx + 10.0, y + 520.0, w - 520.0 - 60.0);
+        g.pill(vx, vy, vw, 64.0, 32.0, 0x26ffffff);
+        if lit("vol-") {
+            g.pill(vx, vy, vw / 2.0, 64.0, 32.0, 0x59ffffff);
+        }
+        if lit("vol+") {
+            g.pill(vx + vw / 2.0, vy, vw / 2.0, 64.0, 32.0, 0x59ffffff);
+        }
+        g.text(F::Bold, 30.0, "−", vx + vw * 0.18, vy + 43.0, 0xffffffff, Align::Center);
+        g.text(F::Semi, 18.0, "Volume  L1 / R1", vx + vw / 2.0, vy + 39.0, 0xccffffff, Align::Center);
+        g.text(F::Bold, 30.0, "+", vx + vw * 0.82, vy + 43.0, 0xffffffff, Align::Center);
+    }
+
     fn draw_memos(&mut self, g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
         let m = &self.memos;
         let sub = if m.loading && m.list.is_empty() {
@@ -504,6 +640,30 @@ impl Apps {
                     }
                 }
                 g.text(F::Med, 17.0, &format!("{} notes", m.list.len()), x + pad, y + h - 20.0, 0x80ffffff, Align::Left);
+            }
+            "tv" => {
+                let t = &self.tv;
+                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, if t.connected { 0xff30d158 } else { 0xff5e5ce6 });
+                g.glyph("remote", x + pad + 16.0, y + pad + 16.0, 18.0, 0xffffffff);
+                g.text(F::Semi, 20.0, "TV Remote", x + pad + 42.0, y + pad + 23.0, 0xffffffff, Align::Left);
+                let name = if t.name.is_empty() { self.cfg.get("tv").map(|_| "Android TV".to_string()).unwrap_or("Not set up".into()) } else { t.name.clone() };
+                g.text(F::Bold, 30.0, &name, x + pad, y + h * 0.56, 0xffffffff, Align::Left);
+                let st = if t.connected { "Connected · A to open".to_string() } else if t.status.is_empty() { "A to open".into() } else { t.status.clone() };
+                let st = g.fit(F::Med, 18.0, &st, _w * 0.55);
+                g.text(F::Med, 18.0, &st, x + pad, y + h - 20.0, 0x99ffffff, Align::Left);
+                // little d-pad on the right
+                let (dx, dy) = (x + _w - pad - 70.0, y + h / 2.0 + 10.0);
+                g.circle(dx, dy, 62.0, 0x1fffffff);
+                g.circle(dx, dy, 24.0, 0x33ffffff);
+                for d in ["up", "down", "left", "right"] {
+                    let (ox, oy) = match d {
+                        "up" => (0.0, -42.0),
+                        "down" => (0.0, 42.0),
+                        "left" => (-42.0, 0.0),
+                        _ => (42.0, 0.0),
+                    };
+                    g.arrow(dx + ox, dy + oy, 12.0, 0xb3ffffff, d);
+                }
             }
             "lan" => {
                 let l = &self.lan;
@@ -902,4 +1062,71 @@ fn lan_scan(tx: Sender<Msg>) {
     l.progress = 1.0;
     l.when = Some(Instant::now());
     let _ = tx.send(Msg::Lan(l));
+}
+
+// ---------------------------------------------------------------- TV remote
+
+fn tv_worker(addr: String, tx: Sender<Msg>, keys: Receiver<u32>) {
+    let mut t = Tv::default();
+    let host = addr.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(addr.clone());
+    t.name = host.parse::<Ipv4Addr>().ok().map(host_name).filter(|n| !n.is_empty()).unwrap_or_default();
+    t.status = "Setting up the remote…".into();
+    let _ = tx.send(Msg::Tv(t.clone()));
+    let key = match adb::load_or_make_key() {
+        Ok(k) => k,
+        Err(e) => {
+            t.status = format!("Key error: {e}");
+            let _ = tx.send(Msg::Tv(t));
+            return;
+        }
+    };
+    loop {
+        t.status = "Connecting…".into();
+        t.connected = false;
+        let _ = tx.send(Msg::Tv(t.clone()));
+        let tx2 = tx.clone();
+        let t2 = t.clone();
+        let res = adb::Shell::connect(&addr, &key, move || {
+            let mut a = t2.clone();
+            a.asking = true;
+            a.status = "On the TV: allow USB debugging (tick Always allow)".into();
+            let _ = tx2.send(Msg::Tv(a));
+        });
+        match res {
+            Ok(mut sh) => {
+                t.connected = true;
+                t.asking = false;
+                t.status = "Connected".into();
+                let _ = tx.send(Msg::Tv(t.clone()));
+                loop {
+                    match keys.recv_timeout(Duration::from_secs(15)) {
+                        Ok(code) => {
+                            // send everything that's queued in one go
+                            let mut line = format!("input keyevent {code}");
+                            while let Ok(c) = keys.try_recv() {
+                                line.push_str(&format!("; input keyevent {c}"));
+                            }
+                            line.push('\n');
+                            if let Err(e) = sh.run(&line) {
+                                t.status = format!("Lost the TV ({e})");
+                                break;
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => sh.drain(),
+                        Err(_) => return, // app closed
+                    }
+                }
+            }
+            Err(e) => {
+                t.status = e;
+                t.asking = false;
+                let _ = tx.send(Msg::Tv(t.clone()));
+                // try again in a bit (or right away when a key is pressed)
+                match keys.recv_timeout(Duration::from_secs(8)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
