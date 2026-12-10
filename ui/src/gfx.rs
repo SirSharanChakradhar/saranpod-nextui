@@ -241,6 +241,26 @@ impl Gfx {
         w
     }
 
+    /// Screenshot support: `touch /tmp/saranpod_shot` and the next frame is saved
+    /// to /tmp/saranpod_shot.png (for previews over SSH).
+    pub fn maybe_shot(&self) -> bool {
+        if std::fs::remove_file("/tmp/saranpod_shot").is_err() {
+            return false;
+        }
+        let mut buf = self.px.data().to_vec();
+        for p in buf.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        if let Some(img) = image::RgbaImage::from_raw(self.px.width(), self.px.height(), buf) {
+            let _ = img.save_with_format("/tmp/saranpod_shot.png", image::ImageFormat::Png);
+        }
+        true
+    }
+
+    pub fn shot_pending() -> bool {
+        std::path::Path::new("/tmp/saranpod_shot").exists()
+    }
+
     pub fn fit(&self, f: F, size: f32, s: &str, w: f32) -> String {
         self.fonts.fit(f, size, s, w)
     }
@@ -421,8 +441,84 @@ impl Gfx {
                     self.circle(ex, ey, s * 0.09, c);
                 }
             }
+            "gear" => {
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0;
+                    let (dx, dy) = (a.cos(), a.sin());
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx + dx * s * 0.28, cy + dy * s * 0.28);
+                    pb.line_to(cx + dx * s * 0.46, cy + dy * s * 0.46);
+                    self.stroke(pb, s * 0.14, c);
+                }
+                self.circle(cx, cy, s * 0.32, c);
+                self.circle(cx, cy, s * 0.12, 0xff1c1c20);
+            }
+            "sliders" => {
+                for (k, kx) in [(-1.0f32, 0.15f32), (1.0, -0.15)] {
+                    let y = cy + k * s * 0.2;
+                    self.pill(cx - s * 0.44, y - s * 0.05, s * 0.88, s * 0.1, s * 0.05, c);
+                    self.circle(cx + kx * s * 1.6, y, s * 0.14, c);
+                }
+            }
+            "sun" => {
+                self.circle(cx, cy, s * 0.2, c);
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0;
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx + a.cos() * s * 0.32, cy + a.sin() * s * 0.32);
+                    pb.line_to(cx + a.cos() * s * 0.44, cy + a.sin() * s * 0.44);
+                    self.stroke(pb, s * 0.08, c);
+                }
+            }
+            "wifi" => self.wifi(cx, cy + s * 0.12, true, c),
+            "bolt" => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx + s * 0.08, cy - s * 0.46);
+                pb.line_to(cx - s * 0.26, cy + s * 0.06);
+                pb.line_to(cx - s * 0.02, cy + s * 0.06);
+                pb.line_to(cx - s * 0.1, cy + s * 0.46);
+                pb.line_to(cx + s * 0.26, cy - s * 0.08);
+                pb.line_to(cx + s * 0.02, cy - s * 0.08);
+                pb.close();
+                self.fill_path(pb, c);
+            }
+            "palette" => {
+                self.circle(cx, cy, s * 0.42, c);
+                for (dx, dy) in [(-0.18f32, -0.14f32), (0.06, -0.24), (0.24, -0.06), (-0.22, 0.1)] {
+                    self.circle(cx + dx * s, cy + dy * s, s * 0.07, 0xff1c1c20);
+                }
+            }
+            "photo" => {
+                self.pill(cx - s * 0.44, cy - s * 0.34, s * 0.88, s * 0.68, s * 0.12, c);
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.36, cy + s * 0.26);
+                pb.line_to(cx - s * 0.08, cy - s * 0.06);
+                pb.line_to(cx + s * 0.08, cy + s * 0.1);
+                pb.line_to(cx + s * 0.18, cy);
+                pb.line_to(cx + s * 0.36, cy + s * 0.26);
+                pb.close();
+                self.fill_path(pb, 0xff1c1c20);
+                self.circle(cx + s * 0.2, cy - s * 0.16, s * 0.07, 0xff1c1c20);
+            }
+            "info" => {
+                self.circle(cx, cy, s * 0.42, c);
+                self.pill(cx - s * 0.05, cy - s * 0.06, s * 0.1, s * 0.3, s * 0.05, 0xff1c1c20);
+                self.circle(cx, cy - s * 0.2, s * 0.06, 0xff1c1c20);
+            }
             _ => self.note(cx, cy, s, c),
         }
+    }
+
+    /// Arc from angle a0 to a1 (radians, 0 = 3 o'clock, clockwise).
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, w: f32, c: u32) {
+        let mut pb = PathBuilder::new();
+        let n = (((a1 - a0).abs() * r / 6.0) as usize).max(8);
+        pb.move_to(cx + r * a0.cos(), cy + r * a0.sin());
+        for k in 1..=n {
+            let a = a0 + (a1 - a0) * k as f32 / n as f32;
+            pb.line_to(cx + r * a.cos(), cy + r * a.sin());
+        }
+        self.stroke(pb, w, c);
     }
 
     // ---- status: wifi + battery

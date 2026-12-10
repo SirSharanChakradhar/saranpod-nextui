@@ -1,0 +1,13 @@
+[package]
+name = "saranpod-ui"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+sdl2.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
+image.workspace = true
+libloading.workspace = true
+libc.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,7 @@
+{
+  "type": "TOOL",
+  "name": "SaranPod Music",
+  "version": "v0.2.0",
+  "description": "iOS 27 style Navidrome music player (keeps playing in the background)",
+  "platforms": ["tg5040"]
+}

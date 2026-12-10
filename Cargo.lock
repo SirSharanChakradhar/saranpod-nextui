@@ -472,19 +472,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "saranpod"
-version = "0.1.0"
+name = "saranpod-music"
+version = "0.2.0"
 dependencies = [
- "fontdue",
- "image",
  "libc",
- "libloading",
  "md5",
+ "saranpod-ui",
  "sdl2",
  "serde_json",
  "symphonia",
  "tiny-skia",
  "ureq",
+]
+
+[[package]]
+name = "saranpod-shell"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "saranpod-ui",
+ "sdl2",
+ "serde_json",
+ "tiny-skia",
+]
+
+[[package]]
+name = "saranpod-ui"
+version = "0.2.0"
+dependencies = [
+ "fontdue",
+ "image",
+ "libc",
+ "libloading",
+ "sdl2",
+ "serde_json",
+ "tiny-skia",
 ]
 
 [[package]]

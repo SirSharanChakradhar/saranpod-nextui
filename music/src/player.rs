@@ -264,7 +264,7 @@ fn play_one(srv: &Server, sh: &Arc<Shared>, rx: &Receiver<Cmd>, idx: usize) -> F
     std::thread::spawn(move || s2.scrobble(&id, false));
 
     let fail = |e: String| -> Flow {
-        crate::log(&format!("play error: {e}"));
+        saranpod_ui::log(&format!("play error: {e}"));
         let mut st = sh.status.lock().unwrap();
         st.error = Some(e);
         st.buffering = false;
@@ -314,7 +314,7 @@ fn play_one(srv: &Server, sh: &Arc<Shared>, rx: &Receiver<Cmd>, idx: usize) -> F
         let t = tb.calc_time(n);
         sh.status.lock().unwrap().duration = t.seconds as f32 + t.frac as f32;
     }
-    crate::log(&format!("play {} [{} {} Hz]", sg.title, sg.suffix, src_rate));
+    saranpod_ui::log(&format!("play {} [{} {} Hz]", sg.title, sg.suffix, src_rate));
 
     let mut rs = Resampler::new(src_rate);
     let mut sbuf: Option<SampleBuffer<f32>> = None;

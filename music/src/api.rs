@@ -3,17 +3,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
 
-#[derive(Clone, Debug, Default)]
-pub struct Song {
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub cover: String,
-    pub suffix: String,
-    pub duration: u32,
-    pub starred: bool,
-}
+pub use saranpod_ui::ipc::Song;
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -195,6 +185,28 @@ impl Server {
     pub fn playlist(&self, id: &str) -> Result<Vec<Entry>, String> {
         let v = self.call("getPlaylist", &format!("&id={}", enc(id)))?;
         Ok(Self::songs(&v["playlist"]["entry"]))
+    }
+
+    /// Every song, A–Z by title (search3 with an empty query pages through the library).
+    pub fn all_songs(&self) -> Result<Vec<Entry>, String> {
+        let mut out = vec![];
+        let page = 500;
+        for k in 0..40 {
+            let v = self.call("search3", &format!("&query=&artistCount=0&albumCount=0&songCount={page}&songOffset={}", k * page))?;
+            let got = Self::songs(&v["searchResult3"]["song"]);
+            let n = got.len();
+            out.extend(got);
+            if n < page {
+                break;
+            }
+        }
+        out.sort_by_cached_key(|e| e.title.to_lowercase());
+        for e in out.iter_mut() {
+            if let Kind::Song(s) = &e.kind {
+                e.sub = if s.album.is_empty() { s.artist.clone() } else { format!("{} · {}", s.artist, s.album) };
+            }
+        }
+        Ok(out)
     }
 
     pub fn starred(&self) -> Result<Vec<Entry>, String> {

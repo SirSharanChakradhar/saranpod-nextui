@@ -58,6 +58,13 @@ impl Sys {
             self.set(b"SetRawBrightness\0", 0);
         }
     }
+    /// NextUI brightness 0..10
+    pub fn brightness(&self) -> i32 {
+        self.get(b"GetBrightness\0").unwrap_or(5)
+    }
+    pub fn set_brightness(&self, v: i32) {
+        self.set(b"SetBrightness\0", v.clamp(0, 10));
+    }
     pub fn battery(&self) -> (u32, bool) {
         let pct = read_int("/sys/class/power_supply/axp2202-battery/capacity").unwrap_or(0).max(0) as u32;
         let chg = read_int("/sys/class/power_supply/axp2202-usb/online").unwrap_or(0) == 1;

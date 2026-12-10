@@ -1,7 +1,7 @@
 {
   "type": "TOOL",
   "name": "SaranPod",
-  "version": "v0.1.0",
-  "description": "iOS 27 style Navidrome music player",
+  "version": "v0.2.0",
+  "description": "SaranPod theme: iOS 27 / iPhone Duo style home screen for NextUI",
   "platforms": ["tg5040"]
 }

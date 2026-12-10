@@ -1,6 +1,6 @@
 /target
 /build
 /assets/fonts/*.otf
-/sd/Tools/tg5040/SaranPod.pak/saranpod
-/sd/Tools/tg5040/SaranPod.pak/res/fonts/
+/sd/Tools/tg5040/*/saranpod*
+/sd/Tools/tg5040/*/res/fonts/
 /sd/.userdata/tg5040/dev/

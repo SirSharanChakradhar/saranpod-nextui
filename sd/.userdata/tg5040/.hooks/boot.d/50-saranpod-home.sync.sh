@@ -6,7 +6,7 @@ PAK="$SDCARD_PATH/Tools/$PLATFORM/SaranPod.pak"
 DATA="$USERDATA_PATH/SaranPod"
 mkdir -p "$DATA"
 [ -f "$DATA/disable" ] && exit 0
-[ -x "$PAK/saranpod" ] || exit 0
+[ -x "$PAK/saranpod-shell" ] || exit 0
 
 NEXT=/tmp/next
 export SARANPOD_HOME=1
