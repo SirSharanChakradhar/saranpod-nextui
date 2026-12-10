@@ -13,6 +13,8 @@ fn main() {
         next: Some(Song { title: "Blue hour".into(), artist: "Lena Ortiz".into(), ..Default::default() }),
         index: 2, count: 12, playing: true, position: 83.0, duration: 241.0, loaded: 0.7, ..Default::default()
     };
+    let words = ["Tholi velugula thalupulu theravaga", "Vidhinikamaarchaga varamulu kosaraga raa", "Idi kalakaadu nizamani okapari", "Gaganame dhigi bhuvikedhuraina", "Hrudayamu tholi parichayamuna", "Magidi magidi", "Nee kosame naa prathi kshanam"];
+    saranpod_ui::nowplaying::preview_lyrics("1", words.iter().enumerate().map(|(i, w)| (i as i64 * 20000, w.to_string())).collect());
     for style in 0..saranpod_ui::nowplaying::STYLES.len() {
         let np = saranpod_ui::nowplaying::Np { st: &st, art: Some(&art), bg: Some(&bg), accent: gfx::RED, badge: "Lossless".into() };
         let _ = saranpod_ui::nowplaying::draw(&mut g, &sys, style, &np);

@@ -7,7 +7,7 @@ use crate::sys::Sys;
 use crate::{mmss, widgets as wd};
 use tiny_skia::Pixmap;
 
-pub const STYLES: [&str; 10] = ["Classic", "Cover", "Glass", "Minimal", "Saran", "Island", "Card", "Retro", "Classic v2", "Classic v3"];
+pub const STYLES: [&str; 12] = ["Classic", "Cover", "Glass", "Minimal", "Saran", "Island", "Card", "Retro", "Classic v2", "Classic v3", "Lyrics", "Square"];
 pub const WIDGET_STYLES: [&str; 3] = ["Cover", "Glass", "Minimal"];
 
 const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/style.cfg";
@@ -288,6 +288,96 @@ fn rep_col(st: &State) -> u32 {
     if st.repeat == 0 { 0x80ffffff } else { 0xffffffff }
 }
 
+thread_local! {
+    static LYR_OFF: std::cell::Cell<f32> = const { std::cell::Cell::new(-1.0) };
+}
+
+/// Synced lyrics column from SaranPod for Android: the current line bright, the rest dimmer
+/// the further away they are, gliding up as the song plays and fading under the top.
+fn lyrics_column(g: &mut Gfx, st: &State, x0: f32, x1: f32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(sg) = &st.song else { return };
+    let lyr = lyrics_for(sg);
+    let lines = match &lyr {
+        Some((_, _, l)) if !l.is_empty() => l.clone(),
+        _ => {
+            let m = if lyr.is_none() { "Loading lyrics…" } else { "No lyrics for this song" };
+            g.text(F::Bold, 28.0, m, x0, 392.0, 0x80ffffff, Align::Left);
+            LYR_ANIM.store(false, Relaxed);
+            return;
+        }
+    };
+    let synced = lyr.as_ref().map(|l| l.1).unwrap_or(false);
+    let ms = (st.position * 1000.0) as i64;
+    let cur = if synced {
+        lines.iter().rposition(|l| l.0 >= 0 && l.0 <= ms + 250).unwrap_or(0)
+    } else {
+        ((st.position / st.duration.max(1.0)) * (lines.len() - 1) as f32).round() as usize
+    };
+    let (lh, gap) = (48.0f32, 26.0f32);
+    let rows: Vec<Vec<String>> = lines.iter().map(|l| wd::wrap(g, F::Bold, 38.0, if l.1.is_empty() { "♪" } else { &l.1 }, x1 - x0, 4)).collect();
+    let mut ys = Vec::with_capacity(rows.len());
+    let mut acc = 0.0;
+    for r in &rows {
+        ys.push(acc);
+        acc += r.len() as f32 * lh + gap;
+    }
+    let target = ys[cur.min(ys.len() - 1)];
+    let mut off = LYR_OFF.with(|o| o.get());
+    if off < 0.0 || (target - off).abs() > 2000.0 {
+        off = target;
+    } else if (target - off).abs() > 0.5 {
+        off += (target - off) * 0.16;
+    } else {
+        off = target;
+    }
+    LYR_ANIM.store((target - off).abs() > 0.5, Relaxed);
+    LYR_OFF.with(|o| o.set(off));
+    let base = 300.0 - off;
+    for (i, r) in rows.iter().enumerate() {
+        let y = base + ys[i];
+        if y > H as f32 + 40.0 {
+            break;
+        }
+        if y + r.len() as f32 * lh < 60.0 {
+            continue;
+        }
+        let mut a: u32 = if i == cur {
+            0xff
+        } else {
+            let d = (i as i32 - cur as i32).unsigned_abs();
+            if i < cur { 0x40u32.saturating_sub(d * 8).max(0x1a) } else { 0x66u32.saturating_sub(d * 10).max(0x22) }
+        };
+        for (k, row) in r.iter().enumerate() {
+            let ry = y + lh * (k as f32 + 1.0) - 8.0;
+            if ry < 100.0 {
+                continue;
+            }
+            if ry < 150.0 {
+                a = (a as f32 * (ry - 100.0) / 50.0) as u32;
+            }
+            g.text(F::Bold, 38.0, row, x0, ry, a << 24 | 0xffffff, Align::Left);
+        }
+    }
+    if !synced {
+        g.text(F::Med, 18.0, "Lyrics not time-synced", x0, H as f32 - 24.0, 0x66ffffff, Align::Left);
+    }
+}
+
+/// Round frosted button.
+fn round_btn(g: &mut Gfx, cx: f32, cy: f32, r: f32) {
+    g.circle(cx, cy, r, 0x2effffff);
+    g.arc(cx, cy, r - 1.0, 0.0, TAU, 1.5, 0x33ffffff);
+}
+
+/// Share icon: a box open at the top with an arrow out of it.
+fn share(g: &mut Gfx, cx: f32, cy: f32, s: f32, c: u32) {
+    let w = s * 0.09;
+    g.line(&[(cx - s * 0.16, cy - s * 0.12), (cx - s * 0.34, cy - s * 0.12), (cx - s * 0.34, cy + s * 0.42), (cx + s * 0.34, cy + s * 0.42), (cx + s * 0.34, cy - s * 0.12), (cx + s * 0.16, cy - s * 0.12)], w, c);
+    g.line(&[(cx, cy + s * 0.14), (cx, cy - s * 0.46)], w, c);
+    g.line(&[(cx - s * 0.17, cy - s * 0.29), (cx, cy - s * 0.46), (cx + s * 0.17, cy - s * 0.29)], w, c);
+}
+
 /// Draws the style and returns everything on it that can be pressed.
 pub fn draw(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) -> Vec<Target> {
     TARGETS.with(|t| t.borrow_mut().clear());
@@ -557,6 +647,119 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             }
             hit_c(Act::Repeat, wf / 2.0 + 30.0, py + 44.0, 24.0);
         }
+        // ---- Lyrics: SaranPod for Android — art + controls on the left, synced lyrics on the right
+        10 => {
+            wd::backdrop(g, np.bg, np.accent, 0x40000000);
+            wd::status(g, sys, 48.0, wf - 48.0);
+            let (rk, rn) = sys.audio_out();
+            g.glyph(if rk == "speaker" { "speaker" } else { rk }, 514.0, 44.0, 26.0, 0xb3ffffff);
+            let r = g.fit(F::Semi, 21.0, &rn, 300.0);
+            let rw = g.text(F::Semi, 21.0, &r, 536.0, 52.0, 0xb3ffffff, Align::Left);
+            hit(Act::Route, 498.0, 26.0, rw + 50.0, 38.0);
+            let lx = 236.0;
+            let sz = 250.0;
+            art(g, np, lx - sz / 2.0, 84.0, sz, 22.0);
+            let t = g.fit(F::Bold, 30.0, &sg.title, 2.0 * (lx - 48.0));
+            g.text(F::Bold, 30.0, &t, lx, 384.0, 0xffffffff, Align::Center);
+            let a = g.fit(F::Med, 22.0, &sg.artist, 2.0 * (lx - 48.0));
+            g.text(F::Med, 22.0, &a, lx, 416.0, 0xb3ffffff, Align::Center);
+            let (px, pw) = (48.0, 2.0 * lx - 96.0);
+            bar(g, px, 468.0, pw, 7.0, frac(st), 0x33ffffff, 0xe6ffffff, 0.0);
+            hit(Act::Seek, px - 8.0, 452.0, pw + 16.0, 38.0);
+            let dur = st.duration.max(1.0);
+            g.text(F::Med, 21.0, &mmss(st.position.min(dur)), px, 510.0, 0xb3ffffff, Align::Left);
+            g.text(F::Med, 21.0, &format!("-{}", mmss(dur - st.position.min(dur))), px + pw, 510.0, 0xb3ffffff, Align::Right);
+            if !np.badge.is_empty() {
+                let bw = g.fonts.width(F::Semi, 17.0, &np.badge) + 62.0;
+                g.pill(lx - bw / 2.0, 486.0, bw, 32.0, 16.0, 0x26ffffff);
+                for k in 0..4 {
+                    let bh = [8.0f32, 14.0, 18.0, 11.0][k];
+                    g.pill(lx - bw / 2.0 + 16.0 + k as f32 * 6.0, 502.0 - bh / 2.0, 3.0, bh, 1.5, 0xe6ffffff);
+                }
+                g.text(F::Semi, 17.0, &np.badge, lx - bw / 2.0 + 46.0, 508.0, 0xe6ffffff, Align::Left);
+            }
+            let cy = 590.0;
+            hit_c(Act::Prev, lx - 116.0, cy, 42.0);
+            hit_c(Act::Toggle, lx, cy, 50.0);
+            hit_c(Act::Next, lx + 116.0, cy, 42.0);
+            g.skip(lx - 116.0, cy, 54.0, 0xb3ffffff, false);
+            if st.playing { g.pause(lx, cy, 70.0, 0xffffffff) } else { g.play(lx + 5.0, cy, 72.0, 0xffffffff) }
+            g.skip(lx + 116.0, cy, 54.0, 0xb3ffffff, true);
+            let by = 692.0;
+            for (k, act) in [Act::Shuffle, Act::Repeat, Act::Star].iter().enumerate() {
+                let bx = lx - 104.0 + k as f32 * 104.0;
+                round_btn(g, bx, by, 38.0);
+                hit_c(*act, bx, by, 40.0);
+                match act {
+                    Act::Shuffle => g.glyph("shuffle", bx, by, 32.0, 0xffffffff),
+                    Act::Repeat => {
+                        repeat(g, bx, by, 32.0, rep_col(st));
+                        if st.repeat == 2 {
+                            g.text(F::Bold, 13.0, "1", bx, by + 5.0, 0xffffffff, Align::Center);
+                        }
+                    }
+                    _ => g.heart(bx, by, 28.0, if sg.starred { np.accent } else { 0xffffffff }),
+                }
+            }
+            lyrics_column(g, st, 500.0, wf - 48.0);
+            hit(Act::Lyrics, 490.0, 260.0, wf - 528.0, 120.0);
+        }
+        // ---- Square: a square artwork card with a glass name pill, share and heart
+        11 => {
+            wd::backdrop(g, np.bg, np.accent, 0x26000000);
+            wd::status(g, sys, 48.0, wf - 48.0);
+            let s = 600.0f32;
+            let (x, y) = (wf / 2.0 - s / 2.0, 104.0);
+            g.shadow(x - 22.0, y - 22.0, s + 44.0, s + 44.0, 80.0, 3.0);
+            g.pill(x - 22.0, y - 22.0, s + 44.0, s + 44.0, 80.0, 0x80181818);
+            match np.art {
+                Some(img) => g.image(img, x, y, s, s, 58.0, 1.0),
+                None => g.pill(x, y, s, s, 58.0, 0xff2c2c30),
+            }
+            g.vgradient(x, y + s * 0.55, s, s * 0.45 - 30.0, 0x00000000, 0x8c000000);
+            g.pill(x, y + s - 60.0, s, 60.0, 58.0, 0x00000000);
+            // name pill: little round art, artist + album
+            let pw = 340.0;
+            g.glass(x + 22.0, y + 22.0, pw, 84.0, 42.0);
+            g.pill(x + 22.0, y + 22.0, pw, 84.0, 42.0, 0x4d000000);
+            if let Some(img) = np.art {
+                g.image(img, x + 32.0, y + 32.0, 64.0, 64.0, 32.0, 1.0);
+            }
+            let a = g.fit(F::Bold, 25.0, &sg.title, pw - 110.0);
+            g.text(F::Bold, 25.0, &a, x + 110.0, y + 60.0, 0xffffffff, Align::Left);
+            let al = g.fit(F::Med, 20.0, &sg.artist, pw - 110.0);
+            g.text(F::Med, 20.0, &al, x + 110.0, y + 88.0, 0xccffffff, Align::Left);
+            let (c1, c2, cy) = (x + s - 180.0, x + s - 74.0, y + 64.0);
+            g.glass(c1 - 42.0, cy - 42.0, 84.0, 84.0, 42.0);
+            g.pill(c1 - 42.0, cy - 42.0, 84.0, 84.0, 42.0, 0x4d000000);
+            share(g, c1, cy, 36.0, 0xffffffff);
+            hit_c(Act::More, c1, cy, 44.0);
+            g.glass(c2 - 42.0, cy - 42.0, 84.0, 84.0, 42.0);
+            g.pill(c2 - 42.0, cy - 42.0, 84.0, 84.0, 42.0, 0x4d000000);
+            g.heart(c2, cy, 32.0, if sg.starred { np.accent } else { 0xffffffff });
+            hit_c(Act::Star, c2, cy, 44.0);
+            // time + bar + controls
+            let dur = st.duration.max(1.0);
+            let (bx, bw) = (x + 40.0, s - 80.0);
+            g.text(F::Semi, 24.0, &mmss(st.position.min(dur)), bx, y + s - 168.0, 0xffffffff, Align::Left);
+            g.text(F::Semi, 24.0, &format!("-{}", mmss(dur - st.position.min(dur))), bx + bw, y + s - 168.0, 0xffffffff, Align::Right);
+            bar(g, bx, y + s - 146.0, bw, 6.0, frac(st), 0x4dffffff, 0xffffffff, 0.0);
+            hit(Act::Seek, bx - 8.0, y + s - 164.0, bw + 16.0, 40.0);
+            let ccy = y + s - 72.0;
+            let c = wf / 2.0;
+            for (dx, r) in [(-112.0f32, 40.0f32), (0.0, 46.0), (112.0, 40.0)] {
+                g.glass(c + dx - r, ccy - r, r * 2.0, r * 2.0, r);
+                g.pill(c + dx - r, ccy - r, r * 2.0, r * 2.0, r, 0x4d000000);
+            }
+            hit_c(Act::Prev, c - 112.0, ccy, 42.0);
+            hit_c(Act::Toggle, c, ccy, 48.0);
+            hit_c(Act::Next, c + 112.0, ccy, 42.0);
+            g.rect(c - 112.0 - 15.0, ccy - 13.0, 4.0, 26.0, 0xffffffff);
+            g.polygon(&[(c - 112.0 + 14.0, ccy - 14.0), (c - 112.0 + 14.0, ccy + 14.0), (c - 112.0 - 9.0, ccy)], 0xffffffff);
+            g.rect(c + 112.0 + 11.0, ccy - 13.0, 4.0, 26.0, 0xffffffff);
+            g.polygon(&[(c + 112.0 - 14.0, ccy - 14.0), (c + 112.0 - 14.0, ccy + 14.0), (c + 112.0 + 9.0, ccy)], 0xffffffff);
+            if st.playing { g.pause(c, ccy, 34.0, 0xffffffff) } else { g.play(c + 3.0, ccy, 36.0, 0xffffffff) }
+        }
         // ---- Classic: the original — big art on the left, details on the right
         0 => {
             wd::backdrop(g, np.bg, np.accent, 0);
@@ -711,13 +914,45 @@ enum Sheet {
 
 type Lyr = Option<(String, bool, Vec<(i64, String)>)>; // song id, synced, lines
 
+// Lyrics are shared by the Lyrics style and the lyrics sheet.
+static LYR: std::sync::Mutex<Lyr> = std::sync::Mutex::new(None);
+static LYR_REQ: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static LYR_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the Lyrics style is scrolling: draw every frame
+static LYR_ANIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lyrics for this song, fetching them in the background the first time.
+fn lyrics_for(sg: &crate::ipc::Song) -> Lyr {
+    use std::sync::atomic::Ordering::Relaxed;
+    let have = LYR.lock().unwrap().clone().filter(|l| l.0 == sg.id);
+    if have.is_some() {
+        return have;
+    }
+    let mut req = LYR_REQ.lock().unwrap();
+    if *req != sg.id {
+        *req = sg.id.clone();
+        LYR_LOADING.store(true, Relaxed);
+        let sg = sg.clone();
+        std::thread::spawn(move || {
+            let v = crate::ipc::request_wait(&serde_json::json!({"cmd": "lyrics", "id": sg.id, "artist": sg.artist, "title": sg.title}), 20_000);
+            let ok = v.is_some();
+            let v = v.unwrap_or_default();
+            let lines: Vec<(i64, String)> = v["lines"].as_array().map(|a| a.iter().map(|l| (l[0].as_i64().unwrap_or(-1), l[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+            *LYR.lock().unwrap() = Some((sg.id.clone(), v["synced"].as_bool().unwrap_or(false), lines));
+            if !ok {
+                LYR_REQ.lock().unwrap().clear(); // try again later
+            }
+            LYR_LOADING.store(false, Relaxed);
+        });
+    }
+    None
+}
+
 pub struct NpUi {
     sel: Option<usize>,
     targets: Vec<Target>,
     sheet: Sheet,
     osel: usize,
-    lyrics: std::sync::Arc<std::sync::Mutex<Lyr>>,
-    loading: bool,
     queue: Vec<crate::ipc::Song>,
     toast: Option<(String, std::time::Instant)>,
 }
@@ -732,7 +967,7 @@ const MORE: [&str; 6] = ["Favourite", "Lyrics", "Up Next", "Shuffle Up Next", "R
 
 impl NpUi {
     pub fn new() -> NpUi {
-        NpUi { sel: None, targets: vec![], sheet: Sheet::None, osel: 0, lyrics: Default::default(), loading: false, queue: vec![], toast: None }
+        NpUi { sel: None, targets: vec![], sheet: Sheet::None, osel: 0, queue: vec![], toast: None }
     }
 
     /// Leaving Now Playing: forget the focus and close sheets.
@@ -743,7 +978,7 @@ impl NpUi {
 
     /// True while something moves on screen (toast / loading lyrics), so the app keeps drawing.
     pub fn busy(&self) -> bool {
-        self.loading || self.toast.as_ref().map(|t| t.1.elapsed().as_millis() < 1800).unwrap_or(false) || self.sheet == Sheet::Lyrics
+        LYR_LOADING.load(std::sync::atomic::Ordering::Relaxed) || LYR_ANIM.load(std::sync::atomic::Ordering::Relaxed) || self.toast.as_ref().map(|t| t.1.elapsed().as_millis() < 1800).unwrap_or(false) || self.sheet == Sheet::Lyrics
     }
 
     fn say(&mut self, s: &str) {
@@ -937,16 +1172,8 @@ impl NpUi {
             Act::Lyrics => {
                 self.sheet = Sheet::Lyrics;
                 self.osel = 0;
-                let Some(sg) = st.song.clone() else { return Out::Used };
-                let have = self.lyrics.lock().unwrap().as_ref().map(|l| l.0 == sg.id).unwrap_or(false);
-                if !have && !self.loading {
-                    self.loading = true;
-                    let slot = self.lyrics.clone();
-                    std::thread::spawn(move || {
-                        let v = crate::ipc::request_wait(&serde_json::json!({"cmd": "lyrics", "id": sg.id, "artist": sg.artist, "title": sg.title}), 20_000).unwrap_or_default();
-                        let lines: Vec<(i64, String)> = v["lines"].as_array().map(|a| a.iter().map(|l| (l[0].as_i64().unwrap_or(-1), l[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
-                        *slot.lock().unwrap() = Some((sg.id.clone(), v["synced"].as_bool().unwrap_or(false), lines));
-                    });
+                if let Some(sg) = &st.song {
+                    lyrics_for(sg);
                 }
             }
         }
@@ -954,7 +1181,7 @@ impl NpUi {
     }
 
     fn lyr_lines(&self) -> usize {
-        self.lyrics.lock().unwrap().as_ref().map(|l| l.2.len()).unwrap_or(0)
+        LYR.lock().unwrap().as_ref().map(|l| l.2.len()).unwrap_or(0)
     }
 
     fn sheet_bg(g: &mut Gfx, np: &Np, title: &str, sub: &str) {
@@ -972,17 +1199,9 @@ impl NpUi {
 
     fn draw_lyrics(&mut self, g: &mut Gfx, np: &Np) {
         let st = np.st;
-        let (title, artist, id) = st.song.as_ref().map(|s| (s.title.clone(), s.artist.clone(), s.id.clone())).unwrap_or_default();
+        let (title, artist) = st.song.as_ref().map(|s| (s.title.clone(), s.artist.clone())).unwrap_or_default();
         Self::sheet_bg(g, np, &title, &artist);
-        let lyr = self.lyrics.lock().unwrap().clone();
-        let lyr = lyr.filter(|l| l.0 == id);
-        if lyr.is_some() {
-            self.loading = false;
-        } else if !self.loading {
-            // the song changed while the sheet was open: fetch again
-            let s = st.clone();
-            self.act(Act::Lyrics, &Sys::new(), &s);
-        }
+        let lyr = st.song.as_ref().and_then(lyrics_for);
         let (wf, hf) = (W as f32, H as f32);
         match lyr {
             None => {
@@ -1093,4 +1312,11 @@ impl NpUi {
         }
         wd::hints(g, &[("A", "Choose")], &[("B", "Close")]);
     }
+}
+
+/// For the PC preview only: pretend these lyrics came from the server.
+#[doc(hidden)]
+pub fn preview_lyrics(id: &str, lines: Vec<(i64, String)>) {
+    *LYR_REQ.lock().unwrap() = id.to_string();
+    *LYR.lock().unwrap() = Some((id.to_string(), true, lines));
 }
