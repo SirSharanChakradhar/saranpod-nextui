@@ -124,7 +124,8 @@ fn init() {
     hw::update(|s| {
         s.jack = jack;
         s.sink = hw::SINK_DEVICE;
-        s.mute = get("/sys/class/gpio/gpio243/value") == "1";
+        // the side switch on gpio 243 reads "on" all the time: not used until we find the real one
+        s.mute = false;
     });
     hw::apply_all();
     let _ = fs::remove_file(asoundrc());
@@ -298,6 +299,9 @@ fn jack_in() -> bool {
 }
 
 /// Two short buzzes when the side switch mutes.
+/// gpio 243 never changes when the side switch is flipped, so mute-by-switch is off for now.
+const SWITCH_ENABLED: bool = false;
+
 fn buzz() {
     put("/sys/class/motor/voltage", "1500000");
     for _ in 0..2 {
@@ -399,7 +403,7 @@ fn daemon() {
                 held = Some((dir, at + Duration::from_millis(100)));
             }
         }
-        if now >= next_switch {
+        if SWITCH_ENABLED && now >= next_switch {
             next_switch = now + Duration::from_millis(200);
             let v = get("/sys/class/gpio/gpio243/value");
             if v == "0" || v == "1" {
