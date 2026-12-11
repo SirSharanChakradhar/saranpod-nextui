@@ -146,7 +146,8 @@ Install: put the binaries in `/usr/saranpod/bin/`, the two paks and `data/` in `
 fonts and the icon pack in `/mnt/UDISK/saranpod/{fonts,cuscon}` (linked from each pak's `res/`),
 `internal/boot.sh` and `internal/home.sh` in `/usr/saranpod/`, and `internal/runtrimui.sh` as
 `/usr/trimui/bin/runtrimui.sh` (keep the old one). `boot.sh` bind-mounts the internal folders over
-their SD card paths, so the programs' paths don't change.
+their SD card paths, so the programs' paths don't change. Apps can live on internal memory too:
+a pak in `/mnt/UDISK/Apps/<name>.pak` is bind-mounted at `Tools/tg5040/<name>.pak` at boot.
 
 Safety: a file named `saranpod-off` on the SD card makes the Brick start the old way; if
 `saranpod-sshd` isn't listening within 3 s, dropbear from the SD card is started instead; ADB (stock)
