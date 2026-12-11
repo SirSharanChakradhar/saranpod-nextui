@@ -4,6 +4,7 @@
 // background service, which keeps playing while you browse.
 mod adb;
 mod apps;
+mod settings;
 
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::ipc::{self, State};
@@ -404,6 +405,7 @@ enum Item {
     Rom(Rom),
     System(String),
     Collection(String),
+    #[allow(dead_code)] // the old list Settings (now settings.rs)
     Setting(&'static str),
     /// SaranPod Settings / Power rows (see sys_row)
     Sys(&'static str),
@@ -545,6 +547,8 @@ struct App {
     cfg: Cfg,
     stack: Vec<Screen>,
     lib: Option<Lib>,
+    set: Option<settings::SetUi>, // Settings open
+    font_reload: bool,              // the font was changed in Settings
     widgets: Option<usize>, // Widgets page open: selected widget (0..NW) or setting (NW..)
     wscroll: usize,         // first widget row shown on the Widgets page
     stats: Stats,
@@ -628,19 +632,7 @@ impl App {
             }
             Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None }),
             Act::Music => self.open_music(false),
-            Act::Settings => {
-                let items = vec![
-                    Item::Sys("brightness"),
-                    Item::Sys("volume"),
-                    Item::Sys("warmth"),
-                    Item::Sys("wifi"),
-                    Item::Sys("bluetooth"),
-                    Item::Setting("accent"),
-                    Item::Setting("wallpaper"),
-                    Item::Setting("about"),
-                ];
-                self.push("Settings", "‹ Home", items, None, false);
-            }
+            Act::Settings => self.set = Some(settings::SetUi::default()),
             Act::Files => {
                 let items = vec![
                     Item::File("/mnt/UDISK".into(), "Internal storage".into(), true, 0),
@@ -1857,6 +1849,8 @@ fn main() {
         cfg,
         stack: vec![],
         lib: None,
+        set: None,
+        font_reload: false,
         widgets: None,
         stats: Stats::read(),
         zone: Zone::Menu,
@@ -1971,7 +1965,10 @@ fn main() {
                                         app.act(Act::Music);
                                     }
                                 }
-                                "conn" | "settings" => app.launch_pak("Settings"),
+                                "conn" | "settings" => {
+                                    app.cc = None;
+                                    app.act(Act::Settings);
+                                }
                                 "sleep" => app.sleep_req = true,
                                 "restart" | "power" => {
                                     let armed = app.cc_confirm.map(|(i, t)| i == sel && t.elapsed().as_secs() < 3).unwrap_or(false);
@@ -2006,6 +2003,10 @@ fn main() {
                             }
                             Out::Used => {}
                         }
+                        continue;
+                    }
+                    if app.set.is_some() {
+                        settings::button(&mut app, button_idx);
                         continue;
                     }
                     // Widgets page
@@ -2194,6 +2195,10 @@ fn main() {
                         app.npui.hat(dx, dy, &app.sys, &st);
                         continue;
                     }
+                    if app.set.is_some() {
+                        settings::hat(&mut app, dx, dy);
+                        continue;
+                    }
                     if let Some(sel) = app.widgets {
                         let t = widget_targets(app.cfg.clocks);
                         let rects: Vec<Rect4> = t.iter().map(|x| x.1).collect();
@@ -2289,6 +2294,10 @@ fn main() {
         if app.quit {
             break;
         }
+        if app.font_reload {
+            app.font_reload = false;
+            g.fonts = gfx::Fonts::load(&font_dir);
+        }
         if app.sleep_req {
             app.sleep_req = false;
             app.cc = None;
@@ -2363,6 +2372,8 @@ fn main() {
             if st.song.is_none() {
                 app.now = false;
             }
+        } else if app.set.is_some() {
+            settings::draw(&mut g, &mut app);
         } else if let Some(sel) = app.widgets {
             draw_widgets_page(&mut g, &mut app, sel);
         } else if app.lib.is_some() && app.stack.is_empty() {

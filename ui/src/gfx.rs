@@ -66,10 +66,34 @@ pub enum F {
     Med,
 }
 
+/// Font families to choose from in Settings: (folder under the fonts dir, name). "sf" = the fonts dir itself.
+pub const FONT_FAMILIES: [(&str, &str); 4] = [("sf", "SF Pro"), ("figtree", "Figtree"), ("inter", "Inter"), ("jakarta", "Plus Jakarta Sans")];
+
+fn font_choice_file() -> &'static str {
+    if std::path::Path::new("/usr/saranpod/data").is_dir() {
+        "/usr/saranpod/data/font"
+    } else {
+        "/mnt/SDCARD/.userdata/tg5040/SaranPod/font"
+    }
+}
+
+/// The chosen font family (a FONT_FAMILIES key).
+pub fn font_choice() -> String {
+    std::fs::read_to_string(font_choice_file()).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sf".into())
+}
+
+pub fn set_font_choice(key: &str) {
+    let _ = std::fs::write(font_choice_file(), key);
+}
+
 impl Fonts {
+    /// Fonts from `dir` (bold/semibold/medium.otf), or from the chosen family's folder inside it.
+    /// Script fallbacks always come from `dir`/fallback.
     pub fn load(dir: &str) -> Fonts {
+        let fam = font_choice();
+        let main = if fam != "sf" && std::path::Path::new(&format!("{dir}/{fam}/bold.otf")).exists() { format!("{dir}/{fam}") } else { dir.to_string() };
         let ld = |n: &str| {
-            let b = std::fs::read(format!("{dir}/{n}")).unwrap_or_else(|_| panic!("font {n}"));
+            let b = std::fs::read(format!("{main}/{n}")).unwrap_or_else(|_| panic!("font {n}"));
             Font::from_bytes(b, FontSettings::default()).expect("font")
         };
         let fallback = FALLBACK.iter().map(|&(a, b, n)| (a, b, n, std::cell::OnceCell::new())).collect();
