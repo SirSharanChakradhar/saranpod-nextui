@@ -945,7 +945,6 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         None => g.glass(ux, uy, uw, uh, 40.0),
     }
     let st = app.music.clone();
-    let (route_kind, route_name) = app.sys.audio_out();
     match st.song.clone() {
         Some(sg) => {
             let (tx, tw, ty, align, cs, ax, ay);
@@ -1014,13 +1013,6 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
             g.circle(c + 100.0, cy, 28.0, 0x33ffffff);
             g.skip(c + 100.0, cy, 26.0, 0xffffffff, true);
-            // where it's playing (speaker / headphones / Bluetooth device)
-            let ry = if xl { uy + uh - 28.0 } else { py - 14.0 };
-            let rx = if xl { c } else { ux + uw - 26.0 };
-            let rw = g.fonts.width(F::Semi, 18.0, &route_name) + 26.0;
-            let gx = if xl { rx - rw / 2.0 + 9.0 } else { rx - rw + 9.0 };
-            g.glyph(route_kind, gx, ry - 6.0, 18.0, 0xb3ffffff);
-            g.text(F::Semi, 18.0, &route_name, gx + 17.0, ry, 0xb3ffffff, Align::Left);
         }
         None => {
             // nothing to show: the card becomes a big clock
@@ -1749,7 +1741,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     g.battery(x1 - 56.0, 100.0, pct, chg, 0xffffffff);
     let (rk, rn) = app.sys.audio_out();
     if rk == "headphones" || rk == "bluetooth" {
-        g.glyph("headphones", x1 - 92.0, 100.0, 26.0, 0xffffffff);
+        g.glyph(rk, x1 - 92.0, 100.0, 26.0, 0xffffffff);
     }
 
     for (i, &(id, x, y, w, h)) in items.iter().enumerate() {
@@ -1992,6 +1984,7 @@ fn main() {
     let mut screen_on = true;
     let mut held: Option<(i32, Instant, Instant)> = None;
     let mut last_draw = Instant::now() - Duration::from_secs(10);
+    let mut island = saranpod_ui::island::Island::default();
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut last_stats = Instant::now();
     let mut dirty = true;
@@ -2405,6 +2398,7 @@ fn main() {
         if !screen_on {
             continue;
         }
+        let island_live = island.poll();
         let animating = app.lib.is_none() && app.stack.last().map(|s| s.st.animating(s.items.len())).unwrap_or(false);
         let toast_live = (app.now && app.npui.busy()) || app.toast.as_ref().map(|t| t.1.elapsed() < Duration::from_millis(1800)).unwrap_or(false);
         if !toast_live {
@@ -2417,7 +2411,7 @@ fn main() {
         }
         // a scrolling title: about 30 frames a second
         let marquee = Gfx::marquee_live() && last_draw.elapsed() > Duration::from_millis(33);
-        if !(dirty || animating || toast_live || marquee || last_draw.elapsed() > Duration::from_millis(period)) {
+        if !(dirty || animating || toast_live || marquee || island_live || last_draw.elapsed() > Duration::from_millis(period)) {
             continue;
         }
         Gfx::marquee_reset();
@@ -2460,6 +2454,7 @@ fn main() {
         if let Some((s, _)) = app.toast.clone() {
             wd::toast(&mut g, &s);
         }
+        island.draw(&mut g);
         g.maybe_shot();
         tex.update(None, g.px.data(), (W * 4) as usize).ok();
         canvas.copy(&tex, None, None).ok();

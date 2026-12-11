@@ -100,14 +100,21 @@ pub fn status(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32) {
     // iOS status bar: semibold time on the left; Wi-Fi + battery (with % inside) on the right
     let w = g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left);
     // like iOS: headphones / Bluetooth icon next to the time
-    let (kind, _) = sys.audio_out();
-    if kind == "headphones" || kind == "bluetooth" {
-        g.glyph("headphones", x0 + w + 20.0, 44.0, 26.0, FG);
-    }
+    let (kind, name) = sys.audio_out();
     let (pct, chg) = sys.battery();
     let bx = x1 - 56.0;
     g.battery(bx, 44.0, pct, chg, FG);
     g.wifi(bx - 30.0, 44.0, sys.wifi(), FG);
+    // the headphones in use, like Boombrick: icon and name, between the time and Wi-Fi
+    if kind == "headphones" || kind == "bluetooth" {
+        let gx = x0 + w + 22.0;
+        g.glyph(if kind == "bluetooth" { "bluetooth" } else { "headphones" }, gx, 44.0, 24.0, FG);
+        let room = (bx - 60.0) - (gx + 20.0);
+        if room > 60.0 {
+            let t = g.fit(F::Med, 22.0, &name, room);
+            g.text(F::Med, 22.0, &t, gx + 20.0, 52.0, DIM, Align::Left);
+        }
+    }
 }
 
 /// Big title + red breadcrumb, with an optional small cover.
