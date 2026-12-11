@@ -661,7 +661,11 @@ impl App {
         // through saranpod-paks: the pak's menus and messages are drawn in Saran's style
         let sh = format!("'{}'", launch_sh.replace('\'', "'\\''"));
         let run = if std::path::Path::new(PAKS).exists() { format!("{PAKS} run ") } else { String::new() };
-        self.launch(format!("{run}{sh}"));
+        // a music or video app: first stop music apps left playing in the background
+        // (Boombrick, UIPod…), or two songs play at once
+        let media = CATS[1].1.contains(&display_name_of(&pak_name(launch_sh)).as_str());
+        let stop = if media && !run.is_empty() { format!("{PAKS} stop-background; ") } else { String::new() };
+        self.launch(format!("{stop}{run}{sh}"));
     }
 
     fn launch_rom(&mut self, r: &Rom) {
