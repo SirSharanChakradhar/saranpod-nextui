@@ -39,6 +39,13 @@ n=0; while ! grep -q ":0016 00000000:0000 0A" /proc/net/tcp && [ $n -lt 6 ]; do 
 # fonts and icons live on the internal UDISK partition (/mnt/UDISK/saranpod); wait for it (up to 5 s)
 n=0; while ! grep -q " /mnt/UDISK " /proc/mounts && [ $n -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
 
+# apps kept on internal memory (/mnt/UDISK/Apps/<name>.pak) show up in Tools like the others
+for p in /mnt/UDISK/Apps/*.pak; do
+	[ -f "$p/launch.sh" ] || continue
+	d="$T/${p##*/}"
+	mountpoint -q "$d" || { mkdir -p "$d" && mount --bind "$p" "$d"; }
+done
+
 # 4. SaranPod, forever. If it ever stops, it is started again.
 cd "$SP"
 while :; do
