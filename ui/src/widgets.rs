@@ -97,23 +97,35 @@ impl ListState {
 }
 
 pub fn status(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32) {
+    status_bar(g, sys, x0, x1, true)
+}
+
+/// The status bar; `time` false leaves the clock out (Home shows a big one instead).
+pub fn status_bar(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32, time: bool) {
     // iOS status bar: semibold time on the left; Wi-Fi + battery (with % inside) on the right
-    let w = g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left);
+    let w = if time { g.text(F::Semi, 29.0, &crate::clock(), x0, 54.0, FG, Align::Left) } else { 0.0 };
     // like iOS: headphones / Bluetooth icon next to the time
     let (kind, name) = sys.audio_out();
     let (pct, chg) = sys.battery();
     let bx = x1 - 56.0;
     g.battery(bx, 44.0, pct, chg, FG);
     g.wifi(bx - 30.0, 44.0, sys.wifi(), FG);
-    // the headphones in use, like Boombrick: icon and name, between the time and Wi-Fi
+    // Bluetooth on: its symbol next to Wi-Fi
+    let mut right = bx - 30.0 - 22.0;
+    if saranpod_hw::load().bluetooth {
+        g.glyph("bluetooth", right - 8.0, 44.0, 24.0, FG);
+        right -= 34.0;
+    }
+    // the headphones in use, like Boombrick: a pill in the middle with the icon and name
     if kind == "headphones" || kind == "bluetooth" {
-        let gx = x0 + w + 22.0;
-        g.glyph(if kind == "bluetooth" { "bluetooth" } else { "headphones" }, gx, 44.0, 24.0, FG);
-        let room = (bx - 60.0) - (gx + 20.0);
-        if room > 60.0 {
-            let t = g.fit(F::Med, 22.0, &name, room);
-            g.text(F::Med, 22.0, &t, gx + 20.0, 52.0, DIM, Align::Left);
-        }
+        let edge = (x0 + w + 16.0).max(W as f32 - right + 16.0); // clear of the time and the icons
+        let max = (W as f32 - 2.0 * edge).max(120.0);
+        let t = g.fit(F::Med, 21.0, &name, max - 58.0);
+        let pw = g.fonts.width(F::Med, 21.0, &t) + 58.0;
+        let px = W as f32 / 2.0 - pw / 2.0;
+        g.pill(px, 27.0, pw, 34.0, 17.0, 0x40000000);
+        g.glyph("headphones", px + 22.0, 44.0, 22.0, FG);
+        g.text(F::Med, 21.0, &t, px + 40.0, 51.5, FG, Align::Left);
     }
 }
 

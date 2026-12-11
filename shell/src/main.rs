@@ -893,7 +893,8 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     } else {
         wd::backdrop(g, wp.as_ref(), accent, 0x40000000);
     }
-    wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
+    // no song: the music card is a big clock, so the small one in the status bar goes
+    wd::status_bar(g, &app.sys, 48.0, W as f32 - 48.0, app.music.song.is_some());
     let (wd_, d, mo) = saranpod_ui::date();
     let _ = accent;
 
@@ -1292,15 +1293,8 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
     }
 }
 
-/// Page dots in the status bar: Widgets · Home · App Library.
-fn page_dots(g: &mut Gfx, cur: usize) {
-    let cx = W as f32 / 2.0;
-    g.pill(cx - 46.0, 30.0, 92.0, 24.0, 12.0, 0x33000000);
-    for i in 0..3 {
-        let x = cx + (i as f32 - 1.0) * 24.0;
-        g.circle(x, 42.0, if i == cur { 5.5 } else { 4.5 }, if i == cur { 0xffffffff } else { 0x66ffffff });
-    }
-}
+/// Page dots used to sit in the middle of the status bar; the headphones pill has that place now.
+fn page_dots(_g: &mut Gfx, _cur: usize) {}
 
 fn gb(v: f64) -> String {
     if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") }
