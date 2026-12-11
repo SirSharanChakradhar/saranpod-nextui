@@ -924,8 +924,8 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     if !app.cfg.tiles {
         g.glass(mx, my, mw, 116.0, 36.0);
         let title = g.fit(F::Bold, 44.0, &app.cfg.title, mw - 60.0);
-        g.glass_text(F::Bold, 44.0, &title, mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
-        g.text(F::Med, 23.0, &date, mx + 30.0, my + 94.0, 0x99ffffff, Align::Left);
+        g.glass_text(F::Bold, 44.0, &title, mx + mw / 2.0, my + 62.0, 0xffffffff, Align::Center);
+        g.text(F::Med, 23.0, &date, mx + mw / 2.0, my + 94.0, 0x99ffffff, Align::Center);
         g.glass(mx, my + 132.0, mw, mh - 132.0, 36.0);
         for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
             let (rx, ry, rw, rh) = rects[i];
