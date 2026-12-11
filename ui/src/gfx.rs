@@ -5,7 +5,7 @@ use tiny_skia::*;
 
 pub const W: u32 = 1024;
 pub const H: u32 = 768;
-pub const RED: u32 = 0xfffa2d48;
+pub const RED: u32 = 0xffc71432; // SaranPod red #C71432
 
 pub fn col(argb: u32) -> Color {
     Color::from_rgba8((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8)
