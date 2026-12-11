@@ -124,6 +124,7 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
             ]
         }
         "Home Screen" => vec![
+            Group { title: "Menu", rows: vec![row("menustyle", "Menu style", Ctl::Popup(app.cfg.tiles as usize, vec!["List", "Tiles"], vec![]))] },
             Group {
                 title: "Music",
                 rows: vec![
@@ -277,6 +278,11 @@ fn music_app_index() -> usize {
 
 fn choose(app: &mut App, key: &str, i: usize) {
     match key {
+        "menustyle" => {
+            app.cfg.tiles = i == 1;
+            app.menu_sel = 0;
+            app.cfg.save();
+        }
         "musicapp" => {
             if let Some(a) = music_apps().get(i) {
                 set_default_music_app(a);

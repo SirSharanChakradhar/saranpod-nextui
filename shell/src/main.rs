@@ -40,6 +40,7 @@ struct Cfg {
     wallpaper: bool,    // show the NextUI theme wallpaper on the home screen
     clock12: bool,      // 12-hour clock
     clocks: bool,       // show the clock widgets on the Widgets page (off by default)
+    tiles: bool,        // Home menu as 2×2 tiles + Control Centre/Power, not the list
     home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
@@ -52,13 +53,13 @@ impl Cfg {
             Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
             None => vec!["battery".into(), "calendar".into()],
         };
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), home }
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
         let _ = std::fs::write(
             format!("{DATA}/theme.cfg"),
-            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.home.join(",")),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.home.join(",")),
         );
     }
 }
@@ -898,30 +899,50 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let (wd_, d, mo) = saranpod_ui::date();
     let _ = accent;
 
-    // ---- menu widget
+    // ---- menu: a title card and the list, or tiles and an actions card
     let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
-    g.glass(mx, my, mw, mh, 40.0);
-    g.glass_text(F::Bold, 44.0, "SaranPod", mx + 30.0, my + 64.0, 0xffffffff, Align::Left);
-    g.text(F::Med, 23.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), mx + 30.0, my + 96.0, 0x99ffffff, Align::Left);
-    let rh = 70.0;
-    let ry0 = my + 116.0;
-    for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
-        let y = ry0 + i as f32 * rh;
-        let on = app.zone == Zone::Menu && app.menu_sel == i;
-        if on {
-            g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, (rh - 8.0) / 2.0, 0x33ffffff);
-        }
-        if *icon == "music" {
-            draw_app_icon(g, app, "ui", "music", mx + 28.0, y + rh / 2.0 - 25.0, 50.0);
-        } else {
-            match cus(app, "ui", icon) {
-                Some(img) => g.image(&img, mx + 28.0, y + rh / 2.0 - 25.0, 50.0, 50.0, 0.0, 1.0),
-                None => g.glyph(glyph, mx + 53.0, y + rh / 2.0, 30.0, accent),
+    let rects = menu_rects(app.cfg.tiles);
+    let date = format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]);
+    if !app.cfg.tiles {
+        g.glass(mx, my, mw, 116.0, 36.0);
+        g.glass_text(F::Bold, 44.0, "SaranPod", mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
+        g.text(F::Med, 23.0, &date, mx + 30.0, my + 94.0, 0x99ffffff, Align::Left);
+        g.glass(mx, my + 132.0, mw, mh - 132.0, 36.0);
+        for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
+            let (rx, ry, rw, rh) = rects[i];
+            let on = app.zone == Zone::Menu && app.menu_sel == i;
+            if on {
+                g.pill(rx, ry + 3.0, rw, rh - 6.0, (rh - 6.0) / 2.0, 0x33ffffff);
+            }
+            menu_icon(g, app, icon, glyph, rx + 16.0, ry + rh / 2.0 - 24.0, 48.0, accent);
+            g.text(F::Semi, 29.0, t, rx + 84.0, ry + rh / 2.0 + 10.0, 0xffffffff, Align::Left);
+            if on {
+                g.chevron(rx + rw - 28.0, ry + rh / 2.0, 0xffffffff);
             }
         }
-        g.text(F::Semi, 30.0, t, mx + 96.0, y + rh / 2.0 + 10.0, 0xffffffff, Align::Left);
-        if on {
-            g.chevron(mx + mw - 40.0, y + rh / 2.0, 0xffffffff);
+    } else {
+        g.glass(mx, my, mw, 404.0, 40.0);
+        g.glass(mx, my + 420.0, mw, mh - 420.0, 40.0);
+        for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
+            let (rx, ry, rw, rh) = rects[i];
+            let on = app.zone == Zone::Menu && app.menu_sel == i;
+            let power = i == 5;
+            let r = if power || rh < 100.0 { rh / 2.0 } else { 36.0 };
+            g.pill(rx, ry, rw, rh, r, if on { 0x40ffffff } else { 0x14ffffff });
+            if on {
+                g.focus(rx, ry, rw, rh, r);
+            }
+            if rh > 100.0 {
+                // a tile: big icon, name under it
+                menu_icon(g, app, icon, glyph, rx + rw / 2.0 - 38.0, ry + 26.0, 76.0, accent);
+                g.text(F::Semi, 26.0, t, rx + rw / 2.0, ry + rh - 26.0, 0xffffffff, Align::Center);
+            } else if power {
+                // Power: a round button
+                g.glyph("power", rx + rw / 2.0, ry + rh / 2.0, 34.0, 0xffffffff);
+            } else {
+                menu_icon(g, app, icon, glyph, rx + 14.0, ry + rh / 2.0 - 22.0, 44.0, accent);
+                g.text(F::Semi, 26.0, t, rx + 70.0, ry + rh / 2.0 + 9.0, 0xffffffff, Align::Left);
+            }
         }
     }
 
@@ -1060,32 +1081,83 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     }
     page_dots(g, 1);
 
-    // ---- dock (apps only)
-    let n = app.dock.len();
-    let (isz, gap) = (84.0f32, 26.0f32);
-    let dw = n as f32 * isz + (n as f32 - 1.0) * gap + 48.0;
-    let (dx, dy, dh) = (W as f32 / 2.0 - dw / 2.0, 628.0f32, 120.0f32);
-    g.glass(dx, dy, dw, dh, 44.0);
-    for k in 0..n {
+    // ---- dock: Music as a round glass button, the other apps in a pill beside it
+    let (round, pill, icons) = dock_layout(&app.dock);
+    if let Some((x, y, w, h)) = round {
+        g.glass(x, y, w, h, w / 2.0);
+    }
+    let (px, py, pw, ph) = pill;
+    if pw > 0.0 {
+        g.glass(px, py, pw, ph, ph / 2.0);
+    }
+    let isz = 84.0f32;
+    for (k, &(x, y, _, _)) in icons.iter().enumerate() {
         let i = app.dock[k];
-        let on = app.zone == Zone::Dock && app.dock_sel == k;
-        let x = dx + 24.0 + k as f32 * (isz + gap);
-        let y = dy + (dh - isz) / 2.0;
-        if on {
-            g.pill(x - 8.0, y - 8.0, isz + 16.0, isz + 16.0, 28.0, 0x40ffffff);
+        if app.zone == Zone::Dock && app.dock_sel == k {
+            g.pill(x - 8.0, y - 8.0, isz + 16.0, isz + 16.0, if round.is_some() && k == 0 { (isz + 16.0) / 2.0 } else { 28.0 }, 0x40ffffff);
         }
         let (_, _, kind, icon) = DOCK[i];
         draw_app_icon(g, app, kind, icon, x, y, isz);
     }
     if app.zone == Zone::Dock {
-        if let Some(&i) = app.dock.get(app.dock_sel) {
+        if let (Some(&i), Some(&(x, y, _, _))) = (app.dock.get(app.dock_sel), icons.get(app.dock_sel)) {
             let label = DOCK[i].0;
-            let cx = dx + 24.0 + app.dock_sel as f32 * (isz + gap) + isz / 2.0;
+            let cx = x + isz / 2.0;
             let w = g.fonts.width(F::Semi, 21.0, label) + 30.0;
-            g.pill(cx - w / 2.0, dy - 48.0, w, 38.0, 19.0, 0xe6202024);
-            g.text(F::Semi, 21.0, label, cx, dy - 22.0, 0xffffffff, Align::Center);
+            g.pill(cx - w / 2.0, y - 18.0 - 48.0, w, 38.0, 19.0, 0xe6202024);
+            g.text(F::Semi, 21.0, label, cx, y - 18.0 - 22.0, 0xffffffff, Align::Center);
         }
     }
+}
+
+/// A menu entry's icon: the Music app's own, else the Cuscon icon, else a glyph.
+fn menu_icon(g: &mut Gfx, app: &mut App, icon: &str, glyph: &str, x: f32, y: f32, sz: f32, accent: u32) {
+    if icon == "music" {
+        draw_app_icon(g, app, "ui", "music", x, y, sz);
+    } else {
+        match cus(app, "ui", icon) {
+            Some(img) => g.image(&img, x, y, sz, sz, 0.0, 1.0),
+            None => g.glyph(glyph, x + sz / 2.0, y + sz / 2.0, sz * 0.6, accent),
+        }
+    }
+}
+
+/// Where each MENU entry sits on Home, for drawing and for moving between them.
+/// List: rows in the card under the title card. Tiles: Music, Files, Apps, Settings as
+/// a 2×2 grid; Control Centre (a pill) and Power (round) in the card below.
+fn menu_rects(tiles: bool) -> [Rect4; 6] {
+    let (mx, my, mw) = (32.0f32, 76.0f32, 404.0f32);
+    if !tiles {
+        let (rh, y0) = (64.0, my + 132.0 + 11.0);
+        std::array::from_fn(|i| (mx + 12.0, y0 + i as f32 * rh, mw - 24.0, rh))
+    } else {
+        let (t, gap) = (176.0, 20.0);
+        let tile = |c: f32, r: f32| (mx + 16.0 + c * (t + gap), my + 16.0 + r * (t + gap), t, t);
+        let ay = my + 420.0 + 20.0;
+        // Music, Files, Control Centre, Apps, Settings, Power
+        [tile(0.0, 0.0), tile(1.0, 0.0), (mx + 20.0, ay, 264.0, 76.0), tile(0.0, 1.0), tile(1.0, 1.0), (mx + mw - 20.0 - 76.0, ay, 76.0, 76.0)]
+    }
+}
+
+/// The dock: (round Music button, pill, each icon's square), in DOCK order of `dock`.
+fn dock_layout(dock: &[usize]) -> (Option<Rect4>, Rect4, Vec<Rect4>) {
+    let (isz, gap, dy, dh) = (84.0f32, 26.0f32, 628.0f32, 120.0f32);
+    let music_first = dock.first() == Some(&0);
+    let rest = dock.len() - music_first as usize;
+    let pw = if rest == 0 { 0.0 } else { rest as f32 * isz + (rest as f32 - 1.0) * gap + 48.0 };
+    let total = pw + if music_first { dh + if rest > 0 { 20.0 } else { 0.0 } } else { 0.0 };
+    let x0 = W as f32 / 2.0 - total / 2.0;
+    let iy = dy + (dh - isz) / 2.0;
+    let mut icons = vec![];
+    let round = music_first.then(|| {
+        icons.push((x0 + (dh - isz) / 2.0, iy, isz, isz));
+        (x0, dy, dh, dh)
+    });
+    let px = x0 + if music_first { dh + 20.0 } else { 0.0 };
+    for k in 0..rest {
+        icons.push((px + 24.0 + k as f32 * (isz + gap), iy, isz, isz));
+    }
+    (round, (px, dy, pw, dh), icons)
 }
 
 fn item_row(app: &mut App, it: &Item) -> wd::Row {
@@ -1678,8 +1750,7 @@ fn geo_move(rects: &[Rect4], sel: usize, dx: i32, dy: i32) -> Option<usize> {
 /// Everything you can select on Home, in screen space: menu rows, the music card, dock icons.
 fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
     let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
-    let (rh, ry0) = (70.0, my + 116.0);
-    let mut t: Vec<(Zone, usize, Rect4)> = (0..MENU.len()).map(|i| (Zone::Menu, i, (mx + 12.0, ry0 + i as f32 * rh, mw - 24.0, rh))).collect();
+    let mut t: Vec<(Zone, usize, Rect4)> = menu_rects(app.cfg.tiles).iter().enumerate().map(|(i, &r)| (Zone::Menu, i, r)).collect();
     let (ux, uy) = (mx + mw + 20.0, my);
     let uh = if app.cfg.home.is_empty() { mh } else { 320.0 };
     let uw = W as f32 - 32.0 - ux;
@@ -1694,12 +1765,8 @@ fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
             t.push((Zone::Pin, k, (ux + k as f32 * (sw + 20.0), sy, sw, sh)));
         }
     }
-    let n = app.dock.len();
-    let (isz, gap) = (84.0f32, 26.0f32);
-    let dw = n as f32 * isz + (n as f32 - 1.0) * gap + 48.0;
-    let (dx, dy, dh) = (W as f32 / 2.0 - dw / 2.0, 628.0f32, 120.0f32);
-    for k in 0..n {
-        t.push((Zone::Dock, k, (dx + 24.0 + k as f32 * (isz + gap), dy + (dh - isz) / 2.0, isz, isz)));
+    for (k, r) in dock_layout(&app.dock).2.into_iter().enumerate() {
+        t.push((Zone::Dock, k, r));
     }
     t
 }
