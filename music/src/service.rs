@@ -5,6 +5,9 @@ use crate::api::Server;
 use crate::player::{Cmd, Player, RATE, Sink};
 use saranpod_ui::ipc::{SOCK, Song};
 use saranpod_ui::log;
+
+/// Paks left running in the background (written by saranpod-paks).
+const BG: &str = "/tmp/saranpod-bg";
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -147,6 +150,10 @@ pub fn run(srv: Server) {
         if playing {
             idle_since = Instant::now();
             if dev.is_none() {
+                // like iPhone: starting Music stops a pak still playing in the background (UIPod, …)
+                if std::fs::read_dir(BG).map(|mut d| d.next().is_some()).unwrap_or(false) {
+                    let _ = std::process::Command::new("/usr/saranpod/bin/saranpod-paks").arg("stop-background").status();
+                }
                 match audio.open_playback(None, &sdl2::audio::AudioSpecDesired { freq: Some(RATE as i32), channels: Some(2), samples: Some(2048) }, |_| Sink(player.sh.clone())) {
                     Ok(d) => {
                         // NextUI latches the speaker's hard mute at volume 0

@@ -161,6 +161,11 @@ every copy the pak bundles (any platform folder, also names like `minui-list-tg5
 mounts afterwards. Nothing on the SD card changes, so paks installed or updated later work the same way.
 Paks with their own compiled screens (NextCommander, Pak Store, …) run unchanged in their own look.
 
+After a pak exits, `saranpod-paks run` also runs `saranpod-sysd restore` (CPU, LEDs, volume, brightness
+and colour back to Saran's settings) and remembers anything the pak left running in `/tmp/saranpod-bg`
+(UIPod's background player, for example). When Music starts playing it stops those first, so two apps
+never play at once. `saranpod-paks background` lists them; `saranpod-paks stop-background [name]` stops them.
+
 ## Layout
 
 | Folder | What |

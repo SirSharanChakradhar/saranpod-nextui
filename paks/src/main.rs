@@ -41,6 +41,13 @@ fn main() {
         Some(c) => c,
         None => match rest.first().map(String::as_str) {
             Some("run") if rest.len() > 1 => run(&rest[1], &rest[2..]),
+            Some("stop-background") => stop_background(rest.get(1).map(String::as_str)),
+            Some("background") => {
+                for (name, pids) in background() {
+                    println!("{name}: {}", pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "));
+                }
+                0
+            }
             Some(h) if HELPERS.contains(&h) || h == "show2" => helper(h, &rest[1..]).unwrap_or(1),
             _ => {
                 eprintln!("usage: saranpod-paks run <pak>/launch.sh  |  saranpod-paks minui-list|minui-presenter|minui-keyboard ...");
@@ -117,12 +124,87 @@ fn run(launch: &str, extra: &[String]) -> i32 {
     }
     let path = format!("{compat}:{}", std::env::var("PATH").unwrap_or_default());
 
+    // opening a pak again re-attaches to its background part, so it is no longer "left behind"
+    let pak_name = pak.file_name().map(|n| n.to_string_lossy().trim_end_matches(".pak").to_string()).unwrap_or_default();
+    let _ = std::fs::remove_file(format!("{BG}/{pak_name}"));
+
     let status = std::process::Command::new("/bin/sh").arg(launch).args(extra).current_dir(pak).env("PATH", path).status();
 
     for t in mounted.iter().rev() {
         unsafe { libc::umount2(cstr(t).as_ptr(), libc::MNT_DETACH) };
     }
+    // 3. anything the pak left running (e.g. UIPod's background player) is remembered, so Music
+    //    can stop it before it plays: never two sounds at once
+    let left = pak_processes(&pak.to_string_lossy());
+    if !left.is_empty() {
+        let _ = std::fs::create_dir_all(BG);
+        let pids: Vec<String> = left.iter().map(|p| p.to_string()).collect();
+        let _ = std::fs::write(format!("{BG}/{pak_name}"), pids.join(" "));
+    }
+    // 4. put back what the pak may have changed: CPU speed, LEDs, volume, brightness, colour
+    let _ = std::process::Command::new("/usr/saranpod/bin/saranpod-sysd").arg("restore").status();
     status.ok().and_then(|s| s.code()).unwrap_or(1)
+}
+
+const BG: &str = "/tmp/saranpod-bg";
+
+/// Processes running a program from inside `dir` (or with it on their command line).
+fn pak_processes(dir: &str) -> Vec<i32> {
+    let me = std::process::id() as i32;
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default();
+        if exe.starts_with(dir) || cmd.contains(dir) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// Background paks that are still alive: (pak name, pids).
+fn background() -> Vec<(String, Vec<i32>)> {
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(BG) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let pids: Vec<i32> = std::fs::read_to_string(e.path()).unwrap_or_default().split_whitespace().filter_map(|p| p.parse().ok()).filter(|p| unsafe { libc::kill(*p, 0) } == 0).collect();
+        if pids.is_empty() {
+            let _ = std::fs::remove_file(e.path());
+        } else {
+            out.push((name, pids));
+        }
+    }
+    out
+}
+
+/// Stop background paks (all, or one by name): asked nicely first, then for sure.
+fn stop_background(only: Option<&str>) -> i32 {
+    for (name, pids) in background() {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        for p in &pids {
+            unsafe { libc::kill(*p, libc::SIGTERM) };
+        }
+        for _ in 0..15 {
+            if pids.iter().all(|p| unsafe { libc::kill(*p, 0) } != 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for p in &pids {
+            unsafe { libc::kill(*p, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(format!("{BG}/{name}"));
+        eprintln!("stopped {name} in the background");
+    }
+    0
 }
 
 // ---------------------------------------------------------------- command line

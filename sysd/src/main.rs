@@ -546,6 +546,12 @@ fn main() {
     match a.first().map(|s| s.as_str()) {
         None | Some("daemon") => daemon(),
         Some("init") => init(),
+        // after a pak: put back what it may have changed (CPU, LEDs, volume, brightness, colour)
+        Some("restore") => {
+            leds_off();
+            cpu("auto");
+            hw::apply_all();
+        }
         Some("status") => {
             let s = hw::load();
             let (b, c) = hw::battery();
