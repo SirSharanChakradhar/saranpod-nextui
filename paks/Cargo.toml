@@ -1,0 +1,11 @@
+[package]
+name = "saranpod-paks"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+saranpod-ui = { path = "../ui" }
+sdl2.workspace = true
+tiny-skia.workspace = true
+libc.workspace = true
+serde_json.workspace = true

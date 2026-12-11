@@ -28,6 +28,7 @@ const B_START: u8 = 7;
 const B_MENU: u8 = 8;
 
 const DATA: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod";
+const PAKS: &str = "/usr/saranpod/bin/saranpod-paks";
 const MUSIC_PAK: &str = "/mnt/SDCARD/Tools/tg5040/SaranPod Music.pak";
 
 // ---------------------------------------------------------------- settings
@@ -592,7 +593,10 @@ impl App {
     }
 
     fn launch_pak(&mut self, name: &str) {
-        self.launch(format!("'{SD}/Tools/tg5040/{name}.pak/launch.sh'"));
+        // through saranpod-paks: the pak's menus and messages are drawn in Saran's style
+        let sh = format!("'{SD}/Tools/tg5040/{}.pak/launch.sh'", name.replace('\'', "'\\''"));
+        let run = if std::path::Path::new(PAKS).exists() { format!("{PAKS} run ") } else { String::new() };
+        self.launch(format!("{run}{sh}"));
     }
 
     fn launch_rom(&mut self, r: &Rom) {

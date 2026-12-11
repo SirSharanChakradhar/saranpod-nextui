@@ -124,6 +124,7 @@ No NextUI and no stock menu run, and every program on top of the stock firmware 
 | `saranpod-shell`, `saranpod-music` | home screen, Music |
 | `saranpod-sysd` (`sysd/`) | volume keys (MENU + volume = brightness, SELECT + volume = colour temperature), side mute switch, headphone jack, audio output (speaker / headphones / Bluetooth / USB DAC), CPU policy, LEDs, Wi-Fi and Bluetooth start-up, power off and restart |
 | `saranpod-sshd` (`sshd/`) | SSH: public-key login, commands, terminal, SFTP/scp (built on [russh](https://github.com/Eugeny/russh)) |
+| `saranpod-paks` (`paks/`) | runs NextUI/MinUI pak apps from Apps, drawn in Saran's style without changing the paks (see below) |
 | `saranpod-hw` (`hw/`) | shared library: settings file, volume, backlight, display colour and calibration |
 
 `saranpod-sysd status | vol <0-20> | bright <0-10> | cpu <mode> | wifi on/off | bt on/off | poweroff | reboot`
@@ -139,6 +140,27 @@ Safety: a file named `saranpod-off` on the SD card makes the Brick start the old
 `saranpod-sshd` isn't listening within 3 s, dropbear from the SD card is started instead; ADB (stock)
 always starts first.
 
+### Pak apps in Saran's style
+
+Many paks are shell scripts that draw nothing themselves: they call shared helper programs.
+`saranpod-paks` answers to those names with the same options and exit codes, and draws in Saran's
+design (glass cards, iOS switches, accent colour, chosen font):
+
+| Helper | Shown as |
+|---|---|
+| `minui-list` | a Settings-style glass list; true/false options become switches, other options `‹ value ›` |
+| `minui-presenter` | a glass message card, or a full-screen picture; several items page with left/right |
+| `minui-keyboard` | a glass keyboard (L1 shift, R1 symbols, START done, Y cancel) |
+| `show2.elf` | NextUI's loading screen: a glass card with a progress bar (`/tmp/show2.fifo`: `TEXT:`, `PROGRESS:`, `QUIT`) |
+| `say` | a one-line message |
+| `minui-power-control` | nothing (saranpod-sysd already handles the power button) |
+
+SaranPod starts every pak as `saranpod-paks run '<pak>/launch.sh'`. That bind-mounts the helper over
+every copy the pak bundles (any platform folder, also names like `minui-list-tg5040`) and over NextUI's
+`.system/tg5040/bin/show2.elf`, puts the helper names first on `PATH`, runs the pak, and removes the
+mounts afterwards. Nothing on the SD card changes, so paks installed or updated later work the same way.
+Paks with their own compiled screens (NextCommander, Pak Store, …) run unchanged in their own look.
+
 ## Layout
 
 | Folder | What |
@@ -146,6 +168,7 @@ always starts first.
 | `ui/` | shared design kit: drawing, glass, fonts, status bar, Now Playing styles |
 | `shell/` | the SaranPod home screen |
 | `music/` | the music app and its background service |
+| `paks/` | `saranpod-paks`: pak helpers in Saran's style |
 | `tools/` | PC-side helpers: Cuscon icon import, `saranpod-bridge` |
 | `sd/` | what goes on the SD card: paks and the boot hook |
 

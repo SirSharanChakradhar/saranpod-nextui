@@ -1830,6 +1830,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "saranpod-paks"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "saranpod-ui",
+ "sdl2",
+ "serde_json",
+ "tiny-skia",
+]
+
+[[package]]
 name = "saranpod-shell"
 version = "0.2.0"
 dependencies = [
