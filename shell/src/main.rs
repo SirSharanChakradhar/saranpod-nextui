@@ -1819,6 +1819,7 @@ fn test_input() -> Vec<Event> {
                 "down" => hat(HatState::Down),
                 "left" => hat(HatState::Left),
                 "right" => hat(HatState::Right),
+                "power" => Event::KeyDown { timestamp: 0, window_id: 0, keycode: None, scancode: Some(sdl2::keyboard::Scancode::Power), keymod: sdl2::keyboard::Mod::NOMOD, repeat: false },
                 _ => return None,
             })
         })
