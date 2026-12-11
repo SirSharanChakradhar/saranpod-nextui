@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 saranpod-ui = { path = "../ui" }
+saranpod-hw = { path = "../hw" }
 sdl2.workspace = true
 tiny-skia.workspace = true
 libc.workspace = true

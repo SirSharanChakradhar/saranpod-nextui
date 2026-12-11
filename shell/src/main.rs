@@ -383,6 +383,7 @@ const GRID_COLS: usize = 5;
 // ---------------------------------------------------------------- screens
 
 #[derive(Clone, PartialEq)]
+#[allow(dead_code)] // Recent, Collections, Games: the game screens, kept for later
 enum Act {
     Recent,
     Collections,
@@ -393,6 +394,9 @@ enum Act {
     Restart,
     PowerOff,
     NextUI,
+    Files,
+    Control,
+    Power,
 }
 
 #[derive(Clone)]
@@ -401,6 +405,10 @@ enum Item {
     System(String),
     Collection(String),
     Setting(&'static str),
+    /// SaranPod Settings / Power rows (see sys_row)
+    Sys(&'static str),
+    /// Files: (path, name, folder?, size in bytes)
+    File(String, String, bool, u64),
 }
 
 struct Screen {
@@ -422,25 +430,71 @@ enum Zone {
 
 // (title, fallback glyph, action, Cuscon icon in res/icons/ui)
 const MENU: [(&str, &str, Act, &str); 6] = [
-    ("Recently Played", "recent", Act::Recent, "recent"),
-    ("Collections", "playlist", Act::Collections, "collections"),
-    ("Games", "games", Act::Games, "games"),
-    ("Apps", "apps", Act::Apps, "apps"),
     ("Music", "note", Act::Music, "music"),
+    ("Files", "book", Act::Files, "files"),
+    ("Control Centre", "sliders", Act::Control, "control"),
+    ("Apps", "apps", Act::Apps, "apps"),
     ("Settings", "gear", Act::Settings, "settings"),
+    ("Power", "bolt", Act::Power, "power"),
 ];
 
-/// Dock: apps only, like the iPhone. (label, pak name, icon kind, icon name)
-const DOCK: [(&str, &str, &str, &str); 5] = [
-    ("Music", "SaranPod Music", "ui", "music"),
-    ("Files", "Files", "app", "Files"),
-    ("Pak Store", "Pak Store", "app", "Pak Store"),
-    ("Settings", "Settings", "app", "Settings"),
-    ("Terminal", "Terminal", "app", "Terminal"),
+/// Dock: SaranPod's own apps, like the iPhone. (label, action, icon kind, icon name)
+const DOCK: [(&str, Act, &str, &str); 4] = [
+    ("Music", Act::Music, "ui", "music"),
+    ("Files", Act::Files, "app", "Files"),
+    ("Settings", Act::Settings, "app", "Settings"),
+    ("Apps", Act::Apps, "ui", "apps"),
 ];
 
 fn dock_apps() -> Vec<usize> {
-    (0..DOCK.len()).filter(|&i| i == 0 || std::path::Path::new(&format!("{SD}/Tools/tg5040/{}.pak/launch.sh", DOCK[i].1)).exists()).collect()
+    (0..DOCK.len()).collect()
+}
+
+/// Files: a folder's entries, folders first, hidden ones skipped.
+fn list_dir(path: &str) -> Vec<Item> {
+    let mut v: Vec<Item> = std::fs::read_dir(path)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let p = e.path().to_string_lossy().into_owned();
+                    let m = std::fs::metadata(&p).ok();
+                    let dir = m.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                    Item::File(p, name, dir, m.map(|m| m.len()).unwrap_or(0))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|i| match i {
+        Item::File(_, n, d, _) => (!*d, n.to_lowercase()),
+        _ => (true, String::new()),
+    });
+    v.truncate(3000);
+    v
+}
+
+fn human_size(b: u64) -> String {
+    let f = b as f64;
+    if f >= 1e9 {
+        format!("{:.1} GB", f / 1e9)
+    } else if f >= 1e6 {
+        format!("{:.1} MB", f / 1e6)
+    } else if f >= 1e3 {
+        format!("{:.0} KB", f / 1e3)
+    } else {
+        format!("{b} bytes")
+    }
+}
+
+/// Run a saranpod-sysd command in the background (Wi-Fi / Bluetooth can take seconds).
+fn sysd(args: &[&str]) {
+    let _ = std::process::Command::new("/usr/saranpod/bin/saranpod-sysd")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// Cuscon icon bundled in the pak (res/icons/<kind>/<name>.png), if present.
@@ -506,6 +560,7 @@ struct App {
     art_bg: Option<Pixmap>, // blurred cover, fills the music widget
     cc: Option<usize>, // Control Centre open: selected tile (see cc_items)
     cc_confirm: Option<(usize, Instant)>, // restart / power off need a second press
+    power_confirm: Option<(&'static str, Instant)>, // same, in the Power screen
     sleep_req: bool,
     now: bool,          // the theme's own Now Playing screen
     np_style: usize,    // Now Playing style (shared with SaranPod Music)
@@ -574,8 +629,30 @@ impl App {
             Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None }),
             Act::Music => self.open_music(false),
             Act::Settings => {
-                let items = vec![Item::Setting("accent"), Item::Setting("wallpaper"), Item::Setting("nextui"), Item::Setting("about")];
+                let items = vec![
+                    Item::Sys("brightness"),
+                    Item::Sys("volume"),
+                    Item::Sys("warmth"),
+                    Item::Sys("wifi"),
+                    Item::Sys("bluetooth"),
+                    Item::Setting("accent"),
+                    Item::Setting("wallpaper"),
+                    Item::Setting("about"),
+                ];
                 self.push("Settings", "‹ Home", items, None, false);
+            }
+            Act::Files => {
+                let items = vec![
+                    Item::File("/mnt/UDISK".into(), "Internal storage".into(), true, 0),
+                    Item::File("/mnt/SDCARD".into(), "SD card".into(), true, 0),
+                    Item::File("/usr/saranpod".into(), "SaranPod system".into(), true, 0),
+                ];
+                self.push("Files", "‹ Home", items, None, false);
+            }
+            Act::Control => self.cc = Some(0),
+            Act::Power => {
+                let items = vec![Item::Sys("screenoff"), Item::Sys("restart"), Item::Sys("poweroff")];
+                self.push("Power", "‹ Home", items, None, false);
             }
             Act::Restart | Act::PowerOff => {
                 ipc::send("quit");
@@ -594,7 +671,7 @@ impl App {
         if i == 0 {
             self.open_music(false);
         } else {
-            self.launch_pak(DOCK[i].1);
+            self.act(DOCK[i].1.clone());
         }
     }
 
@@ -612,6 +689,34 @@ impl App {
                 let items = collection(&c).into_iter().map(Item::Rom).collect();
                 self.push(&c, "‹ Collections", items, None, false);
             }
+            Item::File(path, name, dir, size) => {
+                if dir {
+                    let crumb = format!("‹ {}", s.title);
+                    self.push(&name, &crumb, list_dir(&path), None, false);
+                } else {
+                    self.toast(&format!("{name} · {}", human_size(size)));
+                }
+            }
+            Item::Sys(k) => match k {
+                "wifi" | "bluetooth" => {
+                    let st = saranpod_hw::load();
+                    let on = if k == "wifi" { !st.wifi } else { !st.bluetooth };
+                    sysd(&[if k == "wifi" { "wifi" } else { "bt" }, if on { "on" } else { "off" }]);
+                    saranpod_hw::update(|x| if k == "wifi" { x.wifi = on } else { x.bluetooth = on });
+                    self.toast(&format!("{} turning {}", if k == "wifi" { "Wi-Fi" } else { "Bluetooth" }, if on { "on" } else { "off" }));
+                }
+                "screenoff" => self.sleep_req = true,
+                "restart" | "poweroff" => {
+                    let again = matches!(&self.power_confirm, Some((c, t)) if *c == k && t.elapsed() < Duration::from_secs(3));
+                    if again {
+                        self.act(if k == "restart" { Act::Restart } else { Act::PowerOff });
+                    } else {
+                        self.power_confirm = Some((k, Instant::now()));
+                        self.toast(if k == "restart" { "Press A again to restart" } else { "Press A again to power off" });
+                    }
+                }
+                _ => self.toast("Use ◀ ▶ to change"),
+            },
             Item::Setting(k) => match k {
                 "accent" => {
                     self.cfg.follow_theme = !self.cfg.follow_theme;
@@ -900,12 +1005,64 @@ fn item_row(app: &mut App, it: &Item) -> wd::Row {
             wd::Row::new(icon, title).sub(if n == 0 { "No games yet".into() } else { format!("{n} game{}", if n == 1 { "" } else { "s" }) }).chevron(true)
         }
         Item::Collection(c) => wd::Row::new(Icon::Glyph("playlist"), c.clone()).chevron(true),
+        Item::Sys(k) => sys_row(app, k),
+        Item::File(_, name, dir, size) => {
+            if *dir {
+                wd::Row::new(Icon::Glyph("book"), name.clone()).sub("Folder").chevron(true)
+            } else {
+                wd::Row::new(Icon::Glyph("memo"), name.clone()).sub(human_size(*size))
+            }
+        }
         Item::Setting(k) => match *k {
             "accent" => wd::Row::new(Icon::Glyph("palette"), "Accent colour").sub(if app.cfg.follow_theme { "From your NextUI theme" } else { "SaranPod red" }),
             "wallpaper" => wd::Row::new(Icon::Glyph("photo"), "Theme wallpaper").sub(if app.cfg.wallpaper { "On" } else { "Off — SaranPod glass" }),
             "nextui" => wd::Row::new(Icon::Glyph("games"), "Open NextUI menu").sub("Its settings, game switcher and tools").chevron(true),
-            _ => wd::Row::new(Icon::Glyph("info"), "SaranPod for NextUI").sub("Theme v0.3 · Music + theme share one design"),
+            _ => {
+                let (b, c) = app.sys.battery();
+                let ip = if app.stats.ip.is_empty() { "no Wi-Fi".to_string() } else { app.stats.ip.clone() };
+                wd::Row::new(Icon::Glyph("info"), "SaranPod OS").sub(format!("TrimUI Brick · battery {b}%{} · {ip}", if c { " charging" } else { "" }))
+            }
         },
+    }
+}
+
+/// A Settings / Power row: name and current value.
+fn sys_row(app: &mut App, k: &str) -> wd::Row {
+    let st = saranpod_hw::load();
+    let lvl = |v: i32, max: i32| format!("{v} of {max}  ·  ◀ ▶ to change");
+    let onoff = |on: bool| if on { "On  ·  A to turn off" } else { "Off  ·  A to turn on" };
+    match k {
+        "brightness" => wd::Row::new(Icon::Glyph("sun"), "Brightness").sub(lvl(st.brightness, saranpod_hw::BRIGHTNESS_MAX)),
+        "volume" => wd::Row::new(Icon::Glyph("speaker"), "Volume").sub(lvl(st.volume(), saranpod_hw::VOLUME_MAX)),
+        "warmth" => wd::Row::new(Icon::Glyph("palette"), "Screen warmth").sub(format!(
+            "{}  ·  ◀ ▶ to change",
+            match st.colortemp {
+                20 => "Neutral".to_string(),
+                t if t < 20 => format!("Cooler {}", 20 - t),
+                t => format!("Warmer {}", t - 20),
+            }
+        )),
+        "wifi" => wd::Row::new(Icon::Glyph("wifi"), "Wi-Fi").sub(if st.wifi && !app.stats.ip.is_empty() { format!("On  ·  {}", app.stats.ip) } else { onoff(st.wifi).to_string() }),
+        "bluetooth" => wd::Row::new(Icon::Glyph("bluetooth"), "Bluetooth").sub(onoff(st.bluetooth)),
+        "screenoff" => wd::Row::new(Icon::Glyph("moon"), "Screen off").sub("Music keeps playing · power button wakes"),
+        "restart" => wd::Row::new(Icon::Glyph("restart"), "Restart"),
+        _ => wd::Row::new(Icon::Glyph("bolt"), "Power off"),
+    }
+}
+
+impl App {
+    /// ◀ ▶ on an adjustable Settings row. Returns true if it was one.
+    fn adjust(&mut self, dx: i32) -> bool {
+        let Some(Item::Sys(k)) = self.stack.last().and_then(|s| s.items.get(s.st.sel)).cloned() else { return false };
+        match k {
+            "brightness" => self.sys.set_brightness(self.sys.brightness() + dx),
+            "volume" => self.sys.set_volume(self.sys.volume() + dx),
+            "warmth" => {
+                saranpod_hw::update(|s| s.colortemp = (s.colortemp + dx).clamp(0, saranpod_hw::COLORTEMP_MAX));
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -1665,6 +1822,11 @@ fn test_input() -> Vec<Event> {
                 _ => return None,
             })
         })
+        // a test press is a tap: release the d-pad straight away, or the list keeps repeating
+        .flat_map(|e| {
+            let tap = matches!(e, Event::JoyHatMotion { .. });
+            std::iter::once(e).chain(tap.then(|| hat(HatState::Centered)))
+        })
         .collect()
 }
 
@@ -1682,6 +1844,7 @@ fn main() {
     let _sticks: Vec<_> = (0..joy.num_joysticks().unwrap_or(0)).filter_map(|i| joy.open(i).ok()).collect();
     let win = video.window("SaranPod", W, H).fullscreen_desktop().build().expect("window");
     let mut canvas = win.into_canvas().accelerated().present_vsync().build().expect("canvas");
+    log(&format!("renderer: {}", canvas.info().name));
     let tc = canvas.texture_creator();
     let mut tex = tc.create_texture_streaming(PixelFormatEnum::ABGR8888, W, H).expect("texture");
     let font_dir = std::env::var("SARANPOD_FONTS").unwrap_or_else(|_| "res/fonts".into());
@@ -1709,6 +1872,7 @@ fn main() {
         art_bg: None,
         cc: None,
         cc_confirm: None,
+        power_confirm: None,
         sleep_req: false,
         wscroll: 0,
         now: false,
@@ -2102,7 +2266,7 @@ fn main() {
                         if dy != 0 {
                             moves.push(dy);
                         }
-                        if dx != 0 {
+                        if dx != 0 && !app.adjust(dx) {
                             moves.push(dx * ROWS as i32);
                         }
                     }
