@@ -2,6 +2,7 @@
 pub mod claude;
 pub mod gfx;
 pub mod ipc;
+pub mod media;
 pub mod nowplaying;
 pub mod sys;
 pub mod theme;

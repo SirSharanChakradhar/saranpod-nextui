@@ -343,6 +343,8 @@ fn daemon() {
     let mut last = Instant::now();
     let mut next_switch = Instant::now();
     let mut next_sink = Instant::now();
+    let mut next_bt = Instant::now() + Duration::from_secs(30); // after the start-up attempt
+    let bt_starting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut muted = get("/sys/class/gpio/gpio243/value") == "1";
     let mut sink = -1;
 
@@ -414,6 +416,23 @@ fn daemon() {
                         buzz();
                     }
                 }
+            }
+        }
+        if now >= next_bt {
+            // Bluetooth set on but its radio or service gone (it came up too early at boot,
+            // or an app stopped it): bring it back, off the input thread
+            next_bt = now + Duration::from_secs(15);
+            let s = hw::load();
+            if s.bluetooth && !bt_starting.load(std::sync::atomic::Ordering::Relaxed)
+                && (!std::path::Path::new("/sys/class/bluetooth/hci0").exists() || !running("bluetoothd") || !running("bluealsa"))
+            {
+                log("Bluetooth is on in Settings but not running: starting it");
+                let flag = bt_starting.clone();
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    bluetooth(true);
+                    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                });
             }
         }
         if now >= next_sink {

@@ -8,6 +8,7 @@ mod settings;
 
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::ipc::{self, State};
+use saranpod_ui::media;
 use saranpod_ui::theme::{SD, Theme};
 use saranpod_ui::widgets::{self as wd, Icon, ListState, ROWS};
 use saranpod_ui::{log, mmss};
@@ -588,6 +589,29 @@ fn cuscon_match(name: &str, fuzzy: bool) -> Option<String> {
     None
 }
 
+/// Music apps that can be the default (pak folder names); shown when installed.
+pub const MUSIC_APPS: [&str; 14] = [
+    "Saran Music", "Boombrick", "ClassicPod", "UIPod", "SideB", "Mono", "Trimpod Classic", "Rockbox",
+    "Music Player", "Navidrome", "Plex Music", "Storiies", "Musicdisk", "Audiobookshelf",
+];
+
+/// The chosen default music app's pak name, or None for Saran Music.
+pub fn default_music_app() -> Option<String> {
+    let a = std::fs::read_to_string(format!("{DATA}/music-app")).ok()?.trim().to_string();
+    (!a.is_empty() && a != "Saran Music").then_some(a)
+}
+
+pub fn set_default_music_app(a: &str) {
+    let _ = std::fs::create_dir_all(DATA);
+    let _ = std::fs::write(format!("{DATA}/music-app"), a);
+}
+
+/// launch.sh of an installed pak, by folder name.
+pub fn pak_launch(name: &str) -> Option<String> {
+    let p = format!("{SD}/Tools/tg5040/{name}.pak/launch.sh");
+    std::path::Path::new(&p).exists().then_some(p)
+}
+
 /// The pak folder name ("Files") from its launch.sh path, for icons: the shown name can differ.
 fn pak_name(launch: &str) -> String {
     let dir = std::path::Path::new(launch).parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -624,6 +648,8 @@ struct App {
     apps: apps::Apps,
     dock: Vec<usize>,
     music: State,
+    music_app: String,  // the app the now playing comes from ("Saran Music", "Boombrick")
+    music_saran: bool,  // it is Saran Music (queue, lyrics, stars)
     art_path: String,
     art: Option<Pixmap>,
     art_bg: Option<Pixmap>, // blurred cover, fills the music widget
@@ -679,6 +705,10 @@ impl App {
     }
 
     fn open_music(&mut self, now: bool) {
+        // the default music app (Settings → Sound), if it isn't Saran Music
+        if let Some(launch) = default_music_app().and_then(|a| pak_launch(&a)) {
+            return self.launch_pak(&launch);
+        }
         let exe = format!("{MUSIC_PAK}/launch.sh");
         if !std::path::Path::new(&exe).exists() {
             return self.toast("SaranPod Music isn't installed");
@@ -845,6 +875,16 @@ fn draw_app_icon(g: &mut Gfx, app: &mut App, kind: &str, name: &str, x: f32, y: 
 
 /// The home screen: menu widget, music widget, battery + calendar widgets, and an
 /// iPhone style dock of apps along the bottom.
+/// "NOW PLAYING", or "BOOMBRICK · PLAYING" when another app is the one playing.
+fn np_label(playing: bool, app: &str, saran: bool) -> String {
+    let st = if playing { "PLAYING" } else { "PAUSED" };
+    if saran || app.is_empty() {
+        if playing { "NOW PLAYING".into() } else { "PAUSED".into() }
+    } else {
+        format!("{} · {st}", app.to_uppercase())
+    }
+}
+
 fn draw_home(g: &mut Gfx, app: &mut App) {
     let accent = app.theme.accent;
     let wp = wallpaper(app, None);
@@ -931,7 +971,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                 let (mx2, mw2) = (ux + 30.0, uw - 60.0);
                 let (ts, as_) = if xl { (50.0, 30.0) } else { (40.0, 26.0) };
                 let top = uy + if xl { 120.0 } else { 40.0 };
-                g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, mx2, top, accent, Align::Left);
+                g.text(F::Semi, 18.0, &np_label(st.playing, &app.music_app, app.music_saran), mx2, top, accent, Align::Left);
                 g.marquee(F::Bold, ts, &sg.title, mx2, top + ts + 14.0, mw2, 0xffffffff, Align::Left);
                 let a = g.fit(F::Semi, as_, &sg.artist, mw2);
                 g.text(F::Semi, as_, &a, mx2, top + ts + as_ + 26.0, 0xb3ffffff, Align::Left);
@@ -945,7 +985,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                 }
             }
             if !xl {
-                g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, tx, ty + 22.0, accent, Align::Left);
+                g.text(F::Semi, 18.0, &np_label(st.playing, &app.music_app, app.music_saran), tx, ty + 22.0, accent, Align::Left);
             }
             g.marquee(F::Bold, 30.0, &sg.title, tx, ty + if xl { 24.0 } else { 68.0 }, tw, 0xffffffff, align);
             let a = g.fit(F::Semi, 24.0, &sg.artist, tw);
@@ -983,10 +1023,18 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             g.text(F::Semi, 18.0, &route_name, gx + 17.0, ry, 0xb3ffffff, Align::Left);
         }
         None => {
-            let mid = uy + uh / 2.0;
-            g.note(ux + uw / 2.0, mid - 50.0, 100.0, 0x66ffffff);
-            g.text(F::Bold, 32.0, "Not Playing", ux + uw / 2.0, mid + 62.0, 0xffffffff, Align::Center);
-            g.text(F::Med, 23.0, "Press A to open Music", ux + uw / 2.0, mid + 98.0, 0x99ffffff, Align::Center);
+            // nothing to show: the card becomes a big clock
+            let (cx, mid) = (ux + uw / 2.0, uy + uh / 2.0);
+            let t = saranpod_ui::clock();
+            let ap = saranpod_ui::ampm();
+            let size = (uh * 0.34).min(uw * 0.3).min(170.0);
+            let tw = g.fonts.width(F::Bold, size, &t) + if ap.is_empty() { 0.0 } else { 54.0 };
+            g.glass_text(F::Bold, size, &t, cx - tw / 2.0, mid + size * 0.3, 0xffffffff, Align::Left);
+            if !ap.is_empty() {
+                g.text(F::Semi, 28.0, ap, cx + tw / 2.0, mid + size * 0.3, 0xb3ffffff, Align::Right);
+            }
+            let (wd_, d, mo) = saranpod_ui::date();
+            g.text(F::Semi, 28.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), cx, mid + size * 0.3 + 56.0, 0xb3ffffff, Align::Center);
         }
     }
 
@@ -1894,6 +1942,8 @@ fn main() {
         apps: apps::Apps::new(),
         dock: dock_apps(),
         music: State::default(),
+        music_app: String::new(),
+        music_saran: true,
         art_path: String::new(),
         art: None,
         art_bg: None,
@@ -1982,18 +2032,18 @@ fn main() {
                         match button_idx {
                             B_B | B_SELECT | B_MENU => app.cc = None,
                             B_L1 => {
-                                ipc::send("prev");
+                                media::send("prev");
                             }
                             B_R1 => {
-                                ipc::send("next");
+                                media::send("next");
                             }
                             B_START => {
-                                ipc::send("toggle");
+                                media::send("toggle");
                             }
                             B_A => match id {
                                 "media" => {
                                     if app.music.song.is_some() {
-                                        ipc::send("toggle");
+                                        media::send("toggle");
                                     } else {
                                         app.cc = None;
                                         app.act(Act::Music);
@@ -2062,7 +2112,7 @@ fn main() {
                             B_B | B_MENU => app.widgets = None,
                             B_SELECT => app.cc = Some(0),
                             B_START => {
-                                ipc::send("toggle");
+                                media::send("toggle");
                             }
                             _ => {}
                         }
@@ -2103,7 +2153,7 @@ fn main() {
                             }
                             B_SELECT => app.cc = Some(0),
                             B_START => {
-                                ipc::send("toggle");
+                                media::send("toggle");
                             }
                             _ => {}
                         }
@@ -2116,7 +2166,9 @@ fn main() {
                                 match app.zone {
                                     Zone::Menu => app.act(MENU[app.menu_sel].2.clone()),
                                     Zone::Music => {
-                                        if app.music.song.is_some() {
+                                        if let Some(launch) = (!app.music_saran && app.music.song.is_some()).then(|| pak_launch(&app.music_app)).flatten() {
+                                            app.launch_pak(&launch);
+                                        } else if app.music.song.is_some() {
                                             app.np_style = saranpod_ui::nowplaying::load().0;
                                             app.now = true;
                                         } else {
@@ -2142,14 +2194,14 @@ fn main() {
                             app.stack.pop();
                         }
                         B_START => {
-                            ipc::send("toggle");
+                            media::send("toggle");
                         }
                         B_SELECT => app.cc = Some(0),
                         B_L1 => {
-                            ipc::send("prev");
+                            media::send("prev");
                         }
                         B_R1 => {
-                            ipc::send("next");
+                            media::send("next");
                         }
                         B_Y | B_X => {
                             if home && app.zone == Zone::Music && app.music.song.is_some() {
@@ -2316,7 +2368,11 @@ fn main() {
         // music service (if it's running)
         if last_poll.elapsed() > Duration::from_millis(400) {
             last_poll = Instant::now();
-            let ns = ipc::state().unwrap_or_default();
+            // the system's now playing: Saran Music or any other player (media service)
+            let now = media::now();
+            app.music_app = now.app;
+            app.music_saran = now.saran;
+            let ns = now.state;
             if ns.song != app.music.song || ns.playing != app.music.playing {
                 dirty = true;
             }

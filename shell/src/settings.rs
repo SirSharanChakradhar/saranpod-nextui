@@ -1,6 +1,6 @@
 //! Settings, in the style of macOS System Settings / iOS 27: a sidebar of categories on the
 //! left, and on the right grouped glass panels of rows with switches, sliders and pop-up buttons.
-use super::{sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT};
+use super::{default_music_app, pak_launch, set_default_music_app, sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT, MUSIC_APPS};
 use saranpod_ui::gfx::{self, Align, Gfx, F, H, W};
 use saranpod_ui::nowplaying::{self, STYLES, WIDGET_STYLES};
 use saranpod_ui::theme::{accent_choice, set_accent_choice, ACCENTS};
@@ -78,6 +78,7 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
         ],
         "Sound" => vec![
             Group { title: "Output", rows: vec![info("Playing through", out_name.clone())] },
+            Group { title: "Music", rows: vec![row("musicapp", "Music app", Ctl::Popup(music_app_index(), music_apps(), vec![]))] },
             Group { title: "Volume", rows: vec![row("volume", "Volume", Ctl::Slider(st.volume(), 0, saranpod_hw::VOLUME_MAX))] },
             Group { title: "Side switch", rows: vec![info("Mute switch", if st.mute { "Muted" } else { "Sound on" })] },
         ],
@@ -235,8 +236,24 @@ fn slide(app: &mut App, key: &str, d: i32) {
     }
 }
 
+/// The music apps that are installed, Saran Music first.
+fn music_apps() -> Vec<&'static str> {
+    MUSIC_APPS.iter().copied().filter(|a| *a == "Saran Music" || pak_launch(a).is_some()).collect()
+}
+
+fn music_app_index() -> usize {
+    let cur = default_music_app().unwrap_or_else(|| "Saran Music".into());
+    music_apps().iter().position(|a| *a == cur).unwrap_or(0)
+}
+
 fn choose(app: &mut App, key: &str, i: usize) {
     match key {
+        "musicapp" => {
+            if let Some(a) = music_apps().get(i) {
+                set_default_music_app(a);
+                app.toast(&format!("Music opens {a}"));
+            }
+        }
         "font" => {
             if let Some(f) = gfx::FONT_FAMILIES.get(i) {
                 gfx::set_font_choice(f.0);
