@@ -50,7 +50,7 @@ Other families for Settings → Appearance → Font go in their own folder, `res
 `bold`, `semibold` and `medium` (`.otf` or `.ttf`); the keys are listed in `FONT_FAMILIES` (`ui/src/gfx.rs`).
 All of them are free Google Fonts under the SIL Open Font License; the ten added from the Fontleroy pak's
 set (Atkinson Hyperlegible, Cabin, Exo 2, Varela Round, Rajdhani, Orbitron, JetBrains Mono, Space Mono,
-Pixelify Sans, Press Start 2P) are the static weights from Google Fonts, with each `OFL.txt` alongside.
+Pixelify Sans, Press Start 2P) are the static weights from Google Fonts, with each `OFL.txt` alongside. Balsamiq Sans has only Regular and Bold, so Regular is its `medium` and Bold its `semibold` and `bold`.
 
 ### Icons (optional)
 

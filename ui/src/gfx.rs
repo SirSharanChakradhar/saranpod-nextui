@@ -67,7 +67,7 @@ pub enum F {
 }
 
 /// Font families to choose from in Settings: (folder under the fonts dir, name). "sf" = the fonts dir itself.
-pub const FONT_FAMILIES: [(&str, &str); 27] = [
+pub const FONT_FAMILIES: [(&str, &str); 28] = [
     ("sf", "SF Pro"),
     ("figtree", "Figtree"),
     ("inter", "Inter"),
@@ -96,6 +96,7 @@ pub const FONT_FAMILIES: [(&str, &str); 27] = [
     ("space-mono", "Space Mono"),
     ("pixelify-sans", "Pixelify Sans"),
     ("press-start-2p", "Press Start 2P"),
+    ("balsamiq-sans", "Balsamiq Sans"),
 ];
 
 fn font_choice_file() -> &'static str {
