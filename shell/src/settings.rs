@@ -2,25 +2,27 @@
 //! left, and on the right grouped glass panels of rows with switches, sliders and pop-up buttons.
 use super::{sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT};
 use saranpod_ui::gfx::{self, Align, Gfx, F, H, W};
+use saranpod_ui::nowplaying::{self, STYLES, WIDGET_STYLES};
+use saranpod_ui::theme::{accent_choice, set_accent_choice, ACCENTS};
 use saranpod_ui::widgets as wd;
+use tiny_skia::Pixmap;
 
 /// (name, glyph, icon colour) — iOS Settings colours.
-const CATS: [(&str, &str, u32); 7] = [
+const CATS: [(&str, &str, u32); 8] = [
     ("Wi-Fi", "wifi", 0xff0a84ff),
     ("Bluetooth", "bluetooth", 0xff0a84ff),
     ("Sound", "speaker", 0xffff375f),
     ("Display", "sun", 0xff5e5ce6),
     ("Appearance", "palette", 0xff48484a),
+    ("Home Screen", "apps", 0xffff9f0a),
     ("Battery", "bolt", 0xff30d158),
     ("About", "info", 0xff8e8e93),
 ];
 
-const ACCENTS: [&str; 2] = ["SaranPod red", "From theme"];
-
 enum Ctl {
     Toggle(bool),
-    Slider(i32, i32, i32), // value, min, max
-    Popup(usize, Vec<&'static str>),
+    Slider(i32, i32, i32),                     // value, min, max
+    Popup(usize, Vec<&'static str>, Vec<u32>), // choice, options, colour dots (or none)
     Info(String),
 }
 
@@ -41,6 +43,7 @@ pub struct SetUi {
     right: bool,         // focus in the right pane
     row: usize,          // focused control (index among controls, not info rows)
     popup: Option<usize>, // open pop-up menu: highlighted option
+    preview: Option<(String, Pixmap)>, // style preview picture, and what it shows
 }
 
 fn row(key: &'static str, label: impl Into<String>, ctl: Ctl) -> SRow {
@@ -89,18 +92,33 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
         "Appearance" => {
             let fam = gfx::font_choice();
             let fi = gfx::FONT_FAMILIES.iter().position(|f| f.0 == fam).unwrap_or(0);
+            let key = accent_choice().unwrap_or_else(|| if app.cfg.follow_theme { "theme".into() } else { "red".into() });
+            let ai = ACCENTS.iter().position(|a| a.0 == key).unwrap_or(0);
+            let dots = ACCENTS.iter().map(|a| if a.2 == 0 { app.theme.nextui_accent.unwrap_or(gfx::RED) } else { a.2 }).collect();
             vec![
-                Group { title: "Text", rows: vec![row("font", "Font", Ctl::Popup(fi, gfx::FONT_FAMILIES.iter().map(|f| f.1).collect()))] },
+                Group { title: "Text", rows: vec![row("font", "Font", Ctl::Popup(fi, gfx::FONT_FAMILIES.iter().map(|f| f.1).collect(), vec![]))] },
                 Group {
                     title: "Colour",
                     rows: vec![
-                        row("accent", "Accent colour", Ctl::Popup(app.cfg.follow_theme as usize, ACCENTS.to_vec())),
+                        row("accent", "Accent colour", Ctl::Popup(ai, ACCENTS.iter().map(|a| a.1).collect(), dots)),
                         row("wallpaper", "Theme wallpaper", Ctl::Toggle(app.cfg.wallpaper)),
                     ],
                 },
-                Group { title: "Clock", rows: vec![row("clock12", "12-hour clock", Ctl::Toggle(app.cfg.clock12))] },
             ]
         }
+        "Home Screen" => vec![
+            Group {
+                title: "Music",
+                rows: vec![
+                    row("widget", "Music widget", Ctl::Popup(app.widget_style, WIDGET_STYLES.to_vec(), vec![])),
+                    row("player", "Now Playing", Ctl::Popup(app.np_style, STYLES.to_vec(), vec![])),
+                ],
+            },
+            Group {
+                title: "Clock",
+                rows: vec![row("clock12", "12-hour clock", Ctl::Toggle(app.cfg.clock12)), row("clocks", "Clock widgets", Ctl::Toggle(app.cfg.clocks))],
+            },
+        ],
         "Battery" => {
             let (b, chg) = app.sys.battery();
             vec![Group { title: "", rows: vec![info("Battery level", format!("{b}%")), info("Power", if chg { "Charging" } else { "On battery" })] }]
@@ -108,7 +126,7 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
         _ => {
             let gb = |f: f64, t: f64| format!("{f:.1} GB free of {t:.0} GB");
             vec![
-                Group { title: "", rows: vec![info("Name", "SaranPod"), info("Device", "TrimUI Brick"), info("Software", "SaranPod OS")] },
+                Group { title: "", rows: vec![info("Name", "SaranPod"), info("Device", "TrimUI Brick"), info("Software", "Saran")] },
                 Group { title: "Storage", rows: vec![info("Internal", gb(app.stats.int_free, app.stats.int_total)), info("SD card", gb(app.stats.sd_free, app.stats.sd_total))] },
             ]
         }
@@ -154,6 +172,11 @@ fn toggle(app: &mut App, key: &str) {
             saranpod_ui::set_12h(app.cfg.clock12);
             app.cfg.save();
         }
+        "clocks" => {
+            app.cfg.clocks = !app.cfg.clocks;
+            app.wscroll = 0;
+            app.cfg.save();
+        }
         _ => {}
     }
 }
@@ -187,9 +210,20 @@ fn choose(app: &mut App, key: &str, i: usize) {
             }
         }
         "accent" => {
-            app.cfg.follow_theme = i == 1;
-            app.cfg.save();
-            app.theme = Theme::load(app.cfg.follow_theme);
+            if let Some(a) = ACCENTS.get(i) {
+                set_accent_choice(a.0);
+                app.cfg.follow_theme = a.0 == "theme";
+                app.cfg.save();
+                app.theme = Theme::load(app.cfg.follow_theme);
+            }
+        }
+        "widget" if i < WIDGET_STYLES.len() => {
+            app.widget_style = i;
+            nowplaying::save(app.np_style, app.widget_style);
+        }
+        "player" if i < STYLES.len() => {
+            app.np_style = i;
+            nowplaying::save(app.np_style, app.widget_style);
         }
         _ => {}
     }
@@ -202,7 +236,7 @@ pub fn button(app: &mut App, b: u8) {
     let groups = page(app, ui.cat);
     let n_ctl = controls(&groups).len();
     // the focused control: (key, is a switch, pop-up's current choice)
-    let cur = focused(&groups, &ui).map(|r| (r.key, matches!(r.ctl, Ctl::Toggle(_)), if let Ctl::Popup(i, _) = r.ctl { Some(i) } else { None }));
+    let cur = focused(&groups, &ui).map(|r| (r.key, matches!(r.ctl, Ctl::Toggle(_)), if let Ctl::Popup(i, ..) = r.ctl { Some(i) } else { None }));
     let mut close = false;
     match (b, ui.popup) {
         (B_A, Some(sel)) => {
@@ -239,7 +273,7 @@ pub fn hat(app: &mut App, dx: i32, dy: i32) {
     let ctl = controls(&groups);
     if let Some(sel) = ui.popup {
         let n = match focused(&groups, &ui).map(|r| &r.ctl) {
-            Some(Ctl::Popup(_, o)) => o.len(),
+            Some(Ctl::Popup(_, o, _)) => o.len(),
             _ => 1,
         };
         ui.popup = Some((sel as i32 + dy).clamp(0, n as i32 - 1) as usize);
@@ -316,12 +350,16 @@ fn slider(g: &mut Gfx, x0: f32, x1: f32, cy: f32, v: i32, lo: i32, hi: i32, acce
 }
 
 /// macOS pop-up button: the value with small up/down chevrons. Returns its left edge.
-fn popup_button(g: &mut Gfx, rx: f32, cy: f32, text: &str, on: bool, accent: u32) -> f32 {
+fn popup_button(g: &mut Gfx, rx: f32, cy: f32, text: &str, dot: Option<u32>, on: bool, accent: u32) -> f32 {
     let tw = g.fonts.width(F::Med, 23.0, text);
-    let w = tw + 64.0;
+    let dw = if dot.is_some() { 28.0 } else { 0.0 };
+    let w = tw + 64.0 + dw;
     let x = rx - w;
     g.pill(x, cy - 19.0, w, 38.0, 11.0, if on { 0x40ffffff } else { 0x24ffffff });
-    g.text(F::Med, 23.0, text, x + 16.0, cy + 8.0, 0xffffffff, Align::Left);
+    if let Some(c) = dot {
+        g.circle(x + 26.0, cy, 9.0, c);
+    }
+    g.text(F::Med, 23.0, text, x + 16.0 + dw, cy + 8.0, 0xffffffff, Align::Left);
     let cx = rx - 22.0;
     g.pill(cx - 13.0, cy - 13.0, 26.0, 26.0, 7.0, accent);
     g.glyph("up", cx, cy - 4.5, 11.0, on_accent(accent));
@@ -413,10 +451,10 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
                     g.text(F::Semi, 22.0, &label, rx, cy + 8.0, 0x99ffffff, Align::Right);
                     slider(g, rx - 330.0, rx - 56.0, cy, *v, *lo, *hi, accent, on);
                 }
-                Ctl::Popup(i, opts) => {
-                    let lx = popup_button(g, rx, cy, opts.get(*i).copied().unwrap_or(""), on, accent);
+                Ctl::Popup(i, opts, dots) => {
+                    let lx = popup_button(g, rx, cy, opts.get(*i).copied().unwrap_or(""), dots.get(*i).copied(), on, accent);
                     if on && popup.is_some() {
-                        popup_at = Some((lx, rx, cy, *i, opts.clone()));
+                        popup_at = Some((lx, rx, cy, *i, opts.clone(), dots.clone(), r.key));
                     }
                 }
                 Ctl::Info(v) => {
@@ -427,18 +465,34 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
         }
     }
 
-    // ---- pop-up menu (macOS style), under the button
-    if let (Some((lx, rx, cy, cur, opts)), Some(sel)) = (popup_at, popup) {
+    // ---- pop-up menu (macOS style), under the button; long lists show a window that follows the highlight
+    if let (Some((lx, rx, cy, cur, opts, dots, key)), Some(sel)) = (popup_at, popup) {
         let ih = 50.0;
-        let w = opts.iter().map(|o| g.fonts.width(F::Med, 24.0, o)).fold(0.0f32, f32::max) + 90.0;
+        let n = opts.len();
+        let vis = n.min(9);
+        let first = sel.saturating_sub(vis / 2).min(n - vis);
+        let dw = if dots.is_empty() { 0.0 } else { 30.0 };
+        let w = opts.iter().map(|o| g.fonts.width(F::Med, 24.0, o)).fold(0.0f32, f32::max) + 90.0 + dw;
         let w = w.max(rx - lx);
-        let h = opts.len() as f32 * ih + 12.0;
+        let h = vis as f32 * ih + 12.0;
         let x = (rx - w).max(px);
-        let y = (cy + 24.0).min(H as f32 - 70.0 - h);
+        let y = (cy + 24.0).min(H as f32 - 70.0 - h).max(sy);
+        g.rect(0.0, 0.0, W as f32, H as f32, 0x66000000); // dim the page behind the menu
+        // the styles: a live picture of the highlighted one, beside the menu
+        if key == "player" || key == "widget" {
+            let pic = preview(g, app, key, sel);
+            let (pw2, ph2) = (x - px - 20.0, (x - px - 20.0) * 0.75);
+            let (vx, vy) = (px, (y + h / 2.0 - ph2 / 2.0).clamp(sy, H as f32 - 70.0 - ph2));
+            g.pill(vx - 2.0, vy - 2.0, pw2 + 4.0, ph2 + 4.0, 20.0, 0x59ffffff);
+            g.image(&pic, vx, vy, pw2, ph2, 18.0, 1.0);
+            let name = if key == "player" { STYLES[sel] } else { WIDGET_STYLES[sel] };
+            g.pill(vx + 12.0, vy + 12.0, g.fonts.width(F::Semi, 20.0, name) + 28.0, 34.0, 17.0, 0xcc1c1c1e);
+            g.text(F::Semi, 20.0, name, vx + 26.0, vy + 36.0, 0xffffffff, Align::Left);
+        }
         g.pill(x - 1.0, y + 3.0, w + 2.0, h + 2.0, 17.0, 0x59000000);
         g.pill(x, y, w, h, 16.0, 0xff2a2a2e);
-        for (i, o) in opts.iter().enumerate() {
-            let iy = y + 6.0 + i as f32 * ih;
+        for i in first..first + vis {
+            let iy = y + 6.0 + (i - first) as f32 * ih;
             if i == sel {
                 g.pill(x + 6.0, iy, w - 12.0, ih, 11.0, accent);
             }
@@ -446,7 +500,17 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
             if i == cur {
                 g.glyph("check", x + 30.0, iy + ih / 2.0, 20.0, fg);
             }
-            g.text(F::Med, 24.0, o, x + 52.0, iy + ih / 2.0 + 8.0, fg, Align::Left);
+            if let Some(&c) = dots.get(i) {
+                g.circle(x + 64.0, iy + ih / 2.0, 10.0, c);
+            }
+            g.text(F::Med, 24.0, opts[i], x + 52.0 + dw, iy + ih / 2.0 + 8.0, fg, Align::Left);
+        }
+        // more above / below
+        if first > 0 {
+            g.glyph("up", x + w / 2.0, y + 4.0, 12.0, 0x99ffffff);
+        }
+        if first + vis < n {
+            g.glyph("down", x + w / 2.0, y + h - 4.0, 12.0, 0x99ffffff);
         }
     }
 
@@ -456,4 +520,35 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
         (false, true) => "Change",
     };
     wd::hints(g, &[("MENU", "Home"), ("SELECT", "Control")], &[("B", "Back"), ("A", a)]);
+}
+
+/// A picture of a music style (Now Playing or the Home widget), drawn off-screen at full size.
+/// Kept until the highlighted style or the song changes.
+fn preview(g: &mut Gfx, app: &mut App, key: &str, style: usize) -> Pixmap {
+    let tag = format!("{key}/{style}/{}", app.music.song.as_ref().map(|s| s.title.as_str()).unwrap_or(""));
+    if let Some((t, p)) = app.set.as_ref().and_then(|u| u.preview.as_ref()) {
+        if *t == tag {
+            return p.clone();
+        }
+    }
+    let saved = std::mem::replace(&mut g.px, Pixmap::new(W, H).unwrap());
+    if key == "player" {
+        let st = app.music.clone();
+        let np = nowplaying::Np { st: &st, art: app.art.as_ref(), bg: app.art_bg.as_ref(), accent: app.theme.accent, badge: String::new() };
+        nowplaying::draw(g, &app.sys, style, &np);
+    } else {
+        let (old_style, old_set, old_zone) = (app.widget_style, app.set.take(), app.zone);
+        app.widget_style = style;
+        app.zone = super::Zone::Music;
+        super::draw_home(g, app);
+        app.widget_style = old_style;
+        app.zone = old_zone;
+        app.set = old_set;
+    }
+    let pic = std::mem::replace(&mut g.px, saved);
+    Gfx::marquee_reset(); // a scrolling title in the picture doesn't need redraws here
+    if let Some(u) = app.set.as_mut() {
+        u.preview = Some((tag, pic.clone()));
+    }
+    pic
 }

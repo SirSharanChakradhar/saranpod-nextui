@@ -112,7 +112,9 @@ how the plan usage reaches it). On the Brick, open Claude and press Y ("Answer h
 The hook never allows anything by itself. If the bridge isn't running, the Brick isn't
 answering, or nobody answers in 90 seconds, Claude Code shows its normal prompt.
 
-## SaranPod OS (Brick, internal memory)
+## Saran — the OS (Brick, internal memory)
+
+Saran is the operating system; SaranPod is the device and its home screen.
 
 The Brick can run SaranPod as its whole system: **kernel -> stock firmware services -> SaranPod**.
 No NextUI and no stock menu run, and every program on top of the stock firmware is this repo's Rust:

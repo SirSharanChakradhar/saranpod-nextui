@@ -120,7 +120,6 @@ fn wslots(clocks: bool) -> Vec<(usize, usize, usize, usize)> {
 }
 
 /// Settings shown on the Widgets page, under the widgets.
-const WSETTINGS: [&str; 6] = ["clocks", "clock12", "accent", "wallpaper", "widget", "player"];
 
 #[derive(Default, Clone)]
 struct Stats {
@@ -1010,7 +1009,7 @@ fn item_row(app: &mut App, it: &Item) -> wd::Row {
             _ => {
                 let (b, c) = app.sys.battery();
                 let ip = if app.stats.ip.is_empty() { "no Wi-Fi".to_string() } else { app.stats.ip.clone() };
-                wd::Row::new(Icon::Glyph("info"), "SaranPod OS").sub(format!("TrimUI Brick · battery {b}%{} · {ip}", if c { " charging" } else { "" }))
+                wd::Row::new(Icon::Glyph("info"), "Saran").sub(format!("TrimUI Brick · battery {b}%{} · {ip}", if c { " charging" } else { "" }))
             }
         },
     }
@@ -1453,14 +1452,8 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
     }
 }
 
-/// iOS-style switch.
-fn switch(g: &mut Gfx, x: f32, cy: f32, on: bool) {
-    g.pill(x, cy - 16.0, 56.0, 32.0, 16.0, if on { 0xff34c759 } else { 0x40ffffff });
-    g.circle(if on { x + 40.0 } else { x + 16.0 }, cy, 13.0, 0xffffffff);
-}
-
-/// Widgets page: every widget (A puts it on / takes it off the Home screen) with the
-/// widget settings underneath, on one page.
+/// Widgets page: every widget (A puts it on / takes it off the Home screen).
+/// Its settings live in Settings → Home Screen.
 fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
     let accent = app.theme.accent;
     let wp = wallpaper(app, None);
@@ -1509,32 +1502,7 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
             g.pill(W as f32 - 13.0, top + cell - 20.0 + r as f32 * 26.0, 6.0, if on { 20.0 } else { 6.0 }, 3.0, if on { 0xe6ffffff } else { 0x59ffffff });
         }
     }
-    // settings strip
-    let (sx, sy, sw, sh) = (m, 628.0f32, W as f32 - 2.0 * m, 72.0f32);
-    g.glass(sx, sy, sw, sh, 36.0);
-    let tw = sw / WSETTINGS.len() as f32;
-    for (k, key) in WSETTINGS.iter().enumerate() {
-        let tx = sx + k as f32 * tw;
-        let (label, on, value) = match *key {
-            "clocks" => ("Clocks", app.cfg.clocks, None),
-            "clock12" => ("12-hour", app.cfg.clock12, None),
-            "accent" => ("Accent", app.cfg.follow_theme, None),
-            "widget" => ("Widget", false, Some(saranpod_ui::nowplaying::WIDGET_STYLES[app.widget_style])),
-            "player" => ("Player", false, Some(saranpod_ui::nowplaying::STYLES[app.np_style])),
-            _ => ("Wallpaper", app.cfg.wallpaper, None),
-        };
-        if sel == NW + k {
-            g.pill(tx + 7.0, sy + 7.0, tw - 14.0, sh - 14.0, (sh - 14.0) / 2.0, 0x33ffffff);
-        }
-        g.text(F::Semi, 17.0, label, tx + 16.0, sy + sh / 2.0 + 6.0, 0xffffffff, Align::Left);
-        match value {
-            Some(v) => {
-                g.text(F::Semi, 17.0, v, tx + tw - 18.0, sy + sh / 2.0 + 6.0, 0xff0a84ff, Align::Right);
-            }
-            None => switch(g, tx + tw - 64.0, sy + sh / 2.0, on),
-        }
-    }
-    let add = if sel < NW && app.cfg.home.iter().any(|h| h == WIDGETS[sel].0) { "Remove from Home" } else if sel < NW { "Add to Home" } else { "Switch" };
+    let add = if sel < NW && app.cfg.home.iter().any(|h| h == WIDGETS[sel].0) { "Remove from Home" } else { "Add to Home" };
     if sel < NW && apps::is_app(WIDGETS[sel].0) {
         wd::hints(g, &[("Y", add)], &[("B", "Back"), ("A", "Open")]);
     } else {
@@ -1629,22 +1597,15 @@ fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
     t
 }
 
-/// Widgets page targets in page space (unscrolled): widget tiles, then the settings strip.
+/// Widgets page targets in page space (unscrolled): the widget tiles.
 fn widget_targets(clocks: bool) -> Vec<(usize, Rect4)> {
     let slots = wslots(clocks);
     let (m, gap) = (28.0f32, 22.0f32);
     let cell = (W as f32 - 2.0 * m - gap * (WCOLS as f32 - 1.0)) / WCOLS as f32;
-    let rows = slots.last().map(|s| s.1 + 1).unwrap_or(1);
-    let mut t: Vec<(usize, Rect4)> = slots
+    slots
         .iter()
         .map(|&(i, r, c, span)| (i, (m + c as f32 * (cell + gap), r as f32 * (cell + gap), cell * span as f32 + gap * (span as f32 - 1.0), cell)))
-        .collect();
-    let sy = rows as f32 * (cell + gap);
-    let tw = (W as f32 - 2.0 * m) / WSETTINGS.len() as f32;
-    for k in 0..WSETTINGS.len() {
-        t.push((NW + k, (m + k as f32 * tw, sy, tw, 72.0)));
-    }
-    t
+        .collect()
 }
 
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
@@ -2022,32 +1983,6 @@ fn main() {
                                     if app.cfg.home.len() > 2 {
                                         app.cfg.home.remove(0);
                                     }
-                                }
-                                app.cfg.save();
-                            }
-                            B_A => {
-                                match WSETTINGS[sel - NW] {
-                                    "clocks" => {
-                                        app.cfg.clocks = !app.cfg.clocks;
-                                        app.wscroll = 0;
-                                    }
-                                    "clock12" => {
-                                        app.cfg.clock12 = !app.cfg.clock12;
-                                        saranpod_ui::set_12h(app.cfg.clock12);
-                                    }
-                                    "accent" => {
-                                        app.cfg.follow_theme = !app.cfg.follow_theme;
-                                        app.theme = Theme::load(app.cfg.follow_theme);
-                                    }
-                                    "widget" => {
-                                        app.widget_style = (app.widget_style + 1) % saranpod_ui::nowplaying::WIDGET_STYLES.len();
-                                        saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
-                                    }
-                                    "player" => {
-                                        app.np_style = (app.np_style + 1) % saranpod_ui::nowplaying::STYLES.len();
-                                        saranpod_ui::nowplaying::save(app.np_style, app.widget_style);
-                                    }
-                                    _ => app.cfg.wallpaper = !app.cfg.wallpaper,
                                 }
                                 app.cfg.save();
                             }

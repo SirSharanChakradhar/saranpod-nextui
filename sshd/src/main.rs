@@ -1,4 +1,4 @@
-//! saranpod-sshd: the SSH server of SaranPod OS.
+//! saranpod-sshd: the SSH server of Saran (the OS).
 //!
 //! Public-key login only (keys in /root/.ssh/authorized_keys), commands with their exit
 //! status, an interactive shell with a terminal, and SFTP (which `scp` uses).

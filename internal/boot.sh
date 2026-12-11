@@ -1,5 +1,5 @@
 #!/bin/sh
-# SaranPod OS start-up (installed as /usr/saranpod/boot.sh), called by /usr/trimui/bin/runtrimui.sh.
+# Saran (the OS) start-up (installed as /usr/saranpod/boot.sh), called by /usr/trimui/bin/runtrimui.sh.
 #   kernel -> stock services (Wi-Fi radio, USB/ADB, sound) -> this -> saranpod-sysd + SaranPod
 # Only stock firmware tools and SaranPod's own programs are used.
 # Exit 1 (before anything is started) hands over to the normal start-up from the SD card.

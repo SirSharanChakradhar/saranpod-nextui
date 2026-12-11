@@ -20,11 +20,51 @@ fn rgba_to_argb(v: &str) -> Option<u32> {
     if h.len() == 8 { Some((n >> 8) | 0xff000000) } else { Some(n | 0xff000000) }
 }
 
+/// Accent colours to choose from in Settings: (key, name, ARGB). "theme" = the theme's own colour.
+pub const ACCENTS: [(&str, &str, u32); 14] = [
+    ("red", "SaranPod red", gfx::RED),
+    ("blood", "Blood red", 0xff8a0303),
+    ("pink", "Pink", 0xffff375f),
+    ("orange", "Orange", 0xffff9f0a),
+    ("yellow", "Yellow", 0xffffd60a),
+    ("green", "Green", 0xff30d158),
+    ("mint", "Mint", 0xff63e6e2),
+    ("teal", "Teal", 0xff40c8e0),
+    ("blue", "Blue", 0xff0a84ff),
+    ("indigo", "Indigo", 0xff5e5ce6),
+    ("purple", "Purple", 0xffbf5af2),
+    ("brown", "Brown", 0xffac8e68),
+    ("graphite", "Graphite", 0xff8e8e93),
+    ("theme", "From theme", 0),
+];
+
+fn accent_file() -> &'static str {
+    if std::path::Path::new("/usr/saranpod/data").is_dir() {
+        "/usr/saranpod/data/accent"
+    } else {
+        "/mnt/SDCARD/.userdata/tg5040/SaranPod/accent"
+    }
+}
+
+/// The chosen accent key, if one was ever chosen.
+pub fn accent_choice() -> Option<String> {
+    std::fs::read_to_string(accent_file()).ok().map(|s| s.trim().to_string()).filter(|s| ACCENTS.iter().any(|a| a.0 == s))
+}
+
+pub fn set_accent_choice(key: &str) {
+    let _ = std::fs::write(accent_file(), key);
+}
+
 impl Theme {
+    /// `follow_nextui` is only used until an accent is chosen in Settings.
     pub fn load(follow_nextui: bool) -> Theme {
         let txt = std::fs::read_to_string(format!("{SD}/.userdata/shared/minuisettings.txt")).unwrap_or_default();
         let nextui_accent = txt.lines().find_map(|l| l.strip_prefix("color1=")).and_then(rgba_to_argb);
-        let accent = if follow_nextui { nextui_accent.unwrap_or(gfx::RED) } else { gfx::RED };
+        let key = accent_choice().unwrap_or_else(|| if follow_nextui { "theme".into() } else { "red".into() });
+        let accent = match ACCENTS.iter().find(|a| a.0 == key) {
+            Some(&(_, _, c)) if c != 0 => c,
+            _ => nextui_accent.unwrap_or(gfx::RED),
+        };
         Theme { accent, nextui_accent, cache: HashMap::new() }
     }
 

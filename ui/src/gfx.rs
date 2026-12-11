@@ -67,7 +67,25 @@ pub enum F {
 }
 
 /// Font families to choose from in Settings: (folder under the fonts dir, name). "sf" = the fonts dir itself.
-pub const FONT_FAMILIES: [(&str, &str); 4] = [("sf", "SF Pro"), ("figtree", "Figtree"), ("inter", "Inter"), ("jakarta", "Plus Jakarta Sans")];
+pub const FONT_FAMILIES: [(&str, &str); 17] = [
+    ("sf", "SF Pro"),
+    ("figtree", "Figtree"),
+    ("inter", "Inter"),
+    ("jakarta", "Plus Jakarta Sans"),
+    ("poppins", "Poppins"),
+    ("manrope", "Manrope"),
+    ("outfit", "Outfit"),
+    ("dm-sans", "DM Sans"),
+    ("nunito", "Nunito"),
+    ("montserrat", "Montserrat"),
+    ("lexend", "Lexend"),
+    ("space-grotesk", "Space Grotesk"),
+    ("sora", "Sora"),
+    ("urbanist", "Urbanist"),
+    ("rubik", "Rubik"),
+    ("work-sans", "Work Sans"),
+    ("quicksand", "Quicksand"),
+];
 
 fn font_choice_file() -> &'static str {
     if std::path::Path::new("/usr/saranpod/data").is_dir() {
@@ -91,9 +109,15 @@ impl Fonts {
     /// Script fallbacks always come from `dir`/fallback.
     pub fn load(dir: &str) -> Fonts {
         let fam = font_choice();
-        let main = if fam != "sf" && std::path::Path::new(&format!("{dir}/{fam}/bold.otf")).exists() { format!("{dir}/{fam}") } else { dir.to_string() };
+        let has = |d: &str| ["otf", "ttf"].iter().any(|e| std::path::Path::new(&format!("{d}/bold.{e}")).exists());
+        let fam_dir = format!("{dir}/{fam}");
+        let main = if fam != "sf" && has(&fam_dir) { fam_dir } else { dir.to_string() };
         let ld = |n: &str| {
-            let b = std::fs::read(format!("{main}/{n}")).unwrap_or_else(|_| panic!("font {n}"));
+            let stem = n.trim_end_matches(".otf");
+            let b = std::fs::read(format!("{main}/{stem}.otf"))
+                .or_else(|_| std::fs::read(format!("{main}/{stem}.ttf")))
+                .or_else(|_| std::fs::read(format!("{dir}/{stem}.otf")))
+                .unwrap_or_else(|_| panic!("font {n}"));
             Font::from_bytes(b, FontSettings::default()).expect("font")
         };
         let fallback = FALLBACK.iter().map(|&(a, b, n)| (a, b, n, std::cell::OnceCell::new())).collect();

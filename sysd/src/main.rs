@@ -1,4 +1,4 @@
-//! saranpod-sysd: the one background helper SaranPod OS needs on the TrimUI Brick.
+//! saranpod-sysd: the one background helper Saran (the OS) needs on the TrimUI Brick.
 //!
 //!   saranpod-sysd init                 hardware set-up at power-on (fast, then returns)
 //!   saranpod-sysd                      the daemon: volume keys, side switch, headphone jack,
