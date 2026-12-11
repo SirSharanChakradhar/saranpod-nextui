@@ -67,7 +67,7 @@ pub enum F {
 }
 
 /// Font families to choose from in Settings: (folder under the fonts dir, name). "sf" = the fonts dir itself.
-pub const FONT_FAMILIES: [(&str, &str); 17] = [
+pub const FONT_FAMILIES: [(&str, &str); 27] = [
     ("sf", "SF Pro"),
     ("figtree", "Figtree"),
     ("inter", "Inter"),
@@ -85,6 +85,17 @@ pub const FONT_FAMILIES: [(&str, &str); 17] = [
     ("rubik", "Rubik"),
     ("work-sans", "Work Sans"),
     ("quicksand", "Quicksand"),
+    // from the Fontleroy pak's set (static weights from Google Fonts)
+    ("atkinson-hyperlegible", "Atkinson Hyperlegible"),
+    ("cabin", "Cabin"),
+    ("exo-2", "Exo 2"),
+    ("varela-round", "Varela Round"),
+    ("rajdhani", "Rajdhani"),
+    ("orbitron", "Orbitron"),
+    ("jetbrains-mono", "JetBrains Mono"),
+    ("space-mono", "Space Mono"),
+    ("pixelify-sans", "Pixelify Sans"),
+    ("press-start-2p", "Press Start 2P"),
 ];
 
 fn font_choice_file() -> &'static str {

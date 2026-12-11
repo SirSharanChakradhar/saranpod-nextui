@@ -46,6 +46,12 @@ and `medium.otf` (any font works) in `res/fonts/` of both paks. The Noto fallbac
 `assets/fonts/fallback` (Thai, Lao, Khmer, Myanmar, Devanagari, Tamil, Telugu, Kannada) go in
 `res/fonts/fallback/`. They are under the SIL Open Font License (`assets/fonts/fallback/OFL.txt`).
 
+Other families for Settings → Appearance → Font go in their own folder, `res/fonts/<key>/` with
+`bold`, `semibold` and `medium` (`.otf` or `.ttf`); the keys are listed in `FONT_FAMILIES` (`ui/src/gfx.rs`).
+All of them are free Google Fonts under the SIL Open Font License; the ten added from the Fontleroy pak's
+set (Atkinson Hyperlegible, Cabin, Exo 2, Varela Round, Rajdhani, Orbitron, JetBrains Mono, Space Mono,
+Pixelify Sans, Press Start 2P) are the static weights from Google Fonts, with each `OFL.txt` alongside.
+
 ### Icons (optional)
 
 SaranPod can use the Cuscon icon pack. It's a paid pack, so no icons are in this repo. If you own
