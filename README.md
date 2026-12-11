@@ -43,7 +43,7 @@ Then copy the contents of `sd/` to the root of the SD card.
 
 The UI is designed for SF Pro, which can't be shipped here. Put `bold.otf`, `semibold.otf`
 and `medium.otf` (any font works) in `res/fonts/` of both paks. The Noto fallback fonts in
-`assets/fonts/fallback` (Thai, Lao, Khmer, Myanmar, Devanagari, Tamil, Telugu, Kannada) go in
+`assets/fonts/fallback` (Thai, Lao, Khmer, Myanmar, Devanagari, Tamil, Telugu, Kannada, and Noto Emoji as `emoji-regular.ttf`) go in
 `res/fonts/fallback/`. They are under the SIL Open Font License (`assets/fonts/fallback/OFL.txt`).
 
 Other families for Settings → Appearance → Font go in their own folder, `res/fonts/<key>/` with

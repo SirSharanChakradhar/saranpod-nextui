@@ -1,6 +1,7 @@
 //! Settings, in the style of macOS System Settings / iOS 27: a sidebar of categories on the
 //! left, and on the right grouped glass panels of rows with switches, sliders and pop-up buttons.
-use super::{default_music_app, pak_launch, set_default_music_app, sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT, B_X, MUSIC_APPS};
+use super::{DATE_FORMATS, default_music_app, pak_launch, set_default_music_app, sysd, App, Theme, B_A, B_B, B_MENU, B_L1, B_R1, B_SELECT, B_START, B_X, B_Y, MUSIC_APPS};
+use saranpod_ui::keyboard::{Kb, Keyboard};
 use saranpod_ui::gfx::{self, Align, Gfx, F, H, W};
 use saranpod_ui::nowplaying::{self, STYLES, WIDGET_STYLES};
 use saranpod_ui::theme::{accent_choice, set_accent_choice, ACCENTS};
@@ -46,6 +47,7 @@ pub struct SetUi {
     row: usize,          // focused control (index among controls, not info rows)
     popup: Option<usize>, // open pop-up menu: highlighted option
     preview: Option<(String, Pixmap)>, // style preview picture, and what it shows
+    kb: Option<(&'static str, Keyboard)>, // the on-screen keyboard, and the setting it writes
 }
 
 /// Present while Remote Login is turned off (saranpod-sshd waits for it to go).
@@ -124,7 +126,13 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
             ]
         }
         "Home Screen" => vec![
-            Group { title: "Menu", rows: vec![row("menustyle", "Menu style", Ctl::Popup(app.cfg.tiles as usize, vec!["List", "Tiles"], vec![]))] },
+            Group {
+                title: "Menu",
+                rows: vec![
+                    row("hometitle", "Title", Ctl::Button(app.cfg.title.clone())),
+                    row("menustyle", "Menu style", Ctl::Popup(app.cfg.tiles as usize, vec!["List", "Tiles"], vec![])),
+                ],
+            },
             Group {
                 title: "Music",
                 rows: vec![
@@ -134,7 +142,11 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
             },
             Group {
                 title: "Clock",
-                rows: vec![row("clock12", "12-hour clock", Ctl::Toggle(app.cfg.clock12)), row("clocks", "Clock widgets", Ctl::Toggle(app.cfg.clocks))],
+                rows: vec![
+                    row("clock12", "12-hour clock", Ctl::Toggle(app.cfg.clock12)),
+                    row("datefmt", "Date format", Ctl::Popup(app.cfg.datefmt, DATE_FORMATS.to_vec(), vec![])),
+                    row("clocks", "Clock widgets", Ctl::Toggle(app.cfg.clocks)),
+                ],
             },
         ],
         "Sharing" => {
@@ -229,6 +241,14 @@ fn toggle(app: &mut App, key: &str) {
     }
 }
 
+/// Text typed on the keyboard, for the setting `key`.
+fn typed(app: &mut App, key: &str, text: String) {
+    if key == "hometitle" {
+        app.cfg.title = if text.is_empty() { "SaranPod".into() } else { text };
+        app.cfg.save();
+    }
+}
+
 /// A on a button row.
 fn press(app: &mut App, key: &str) {
     if key == "bt-scan" {
@@ -278,6 +298,10 @@ fn music_app_index() -> usize {
 
 fn choose(app: &mut App, key: &str, i: usize) {
     match key {
+        "datefmt" => {
+            app.cfg.datefmt = i;
+            app.cfg.save();
+        }
         "menustyle" => {
             app.cfg.tiles = i == 1;
             app.menu_sel = 0;
@@ -319,6 +343,30 @@ fn choose(app: &mut App, key: &str, i: usize) {
 
 pub fn button(app: &mut App, b: u8) {
     let Some(mut ui) = app.set.take() else { return };
+    if let Some((key, kb)) = ui.kb.as_mut() {
+        let key: &'static str = key;
+        let mut cancel = false;
+        let r = match b {
+            B_A => kb.press(),
+            B_B => { kb.backspace(); Kb::Typing }
+            B_X => { kb.space(); Kb::Typing }
+            B_Y => { kb.shift(); Kb::Typing }
+            B_L1 => { kb.left(); Kb::Typing }
+            B_R1 => { kb.right(); Kb::Typing }
+            B_START => kb.done(),
+            B_MENU => { cancel = true; Kb::Typing }
+            _ => Kb::Typing,
+        };
+        if let Kb::Done(text) = r {
+            typed(app, key, text);
+            cancel = true;
+        }
+        if cancel {
+            ui.kb = None;
+        }
+        app.set = Some(ui);
+        return;
+    }
     let groups = page(app, ui.cat);
     let n_ctl = controls(&groups).len();
     // the focused control: (key, is a switch, pop-up's current choice)
@@ -341,6 +389,7 @@ pub fn button(app: &mut App, b: u8) {
         (B_A, None) => match cur {
             Some((k, true, _)) => toggle(app, k),
             Some((_, _, Some(i))) => ui.popup = Some(i),
+            Some(("hometitle", false, None)) => ui.kb = Some(("hometitle", Keyboard::new("Home title", &app.cfg.title, 24))),
             Some((k, false, None)) => press(app, k),
             _ => {}
         },
@@ -364,6 +413,11 @@ pub fn button(app: &mut App, b: u8) {
 
 pub fn hat(app: &mut App, dx: i32, dy: i32) {
     let Some(mut ui) = app.set.take() else { return };
+    if let Some((_, kb)) = ui.kb.as_mut() {
+        kb.hat(dx, dy);
+        app.set = Some(ui);
+        return;
+    }
     let groups = page(app, ui.cat);
     let ctl = controls(&groups);
     if let Some(sel) = ui.popup {
@@ -558,7 +612,8 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
                 }
                 Ctl::Button(v) => {
                     let col = if v == "Connected" { GREEN } else if on { accent } else { 0x99ffffff };
-                    g.text(F::Semi, 23.0, v, rx - 26.0, cy + 8.0, col, Align::Right);
+                    let v = g.fit(F::Semi, 23.0, v, pw * 0.5);
+                    g.text(F::Semi, 23.0, &v, rx - 26.0, cy + 8.0, col, Align::Right);
                     g.chevron(rx - 6.0, cy, 0x66ffffff);
                 }
             }
@@ -620,6 +675,9 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
         (false, true) => "Change",
     };
     wd::hints(g, &[("MENU", "Home"), ("SELECT", "Control")], &[("B", "Back"), ("A", a)]);
+    if let Some((_, kb)) = app.set.as_ref().and_then(|u| u.kb.as_ref()) {
+        kb.draw(g, accent);
+    }
 }
 
 /// A picture of a music style (Now Playing or the Home widget), drawn off-screen at full size.

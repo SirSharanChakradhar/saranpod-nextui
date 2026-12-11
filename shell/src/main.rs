@@ -41,6 +41,8 @@ struct Cfg {
     clock12: bool,      // 12-hour clock
     clocks: bool,       // show the clock widgets on the Widgets page (off by default)
     tiles: bool,        // Home menu as 2×2 tiles + Control Centre/Power, not the list
+    title: String,      // the name on Home's title card
+    datefmt: usize,     // which of DATE_FORMATS Home shows
     home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
@@ -53,13 +55,13 @@ impl Cfg {
             Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
             None => vec!["battery".into(), "calendar".into()],
         };
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), home }
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), title: raw("title").filter(|t| !t.is_empty()).unwrap_or_else(|| "SaranPod".into()), datefmt: raw("datefmt").and_then(|v| v.parse().ok()).filter(|&i: &usize| i < DATE_FORMATS.len()).unwrap_or(0), home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
         let _ = std::fs::write(
             format!("{DATA}/theme.cfg"),
-            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.home.join(",")),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\ntitle={}\ndatefmt={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.title.replace('\n', " "), self.datefmt, self.home.join(",")),
         );
     }
 }
@@ -841,6 +843,23 @@ fn wallpaper(app: &mut App, folder: Option<&str>) -> Option<Pixmap> {
     }
 }
 
+/// How Home writes the date (Settings > Home Screen > Date format).
+pub const DATE_FORMATS: [&str; 5] = ["Saturday, 12 December", "Sat 12 Dec", "12 December 2026", "12/12/2026", "2026-12-12"];
+
+/// Today's date, written the way Settings says.
+fn fmt_date(style: usize) -> String {
+    let (wd, d, mo) = saranpod_ui::date();
+    let (day, month) = (DAYS[wd as usize % 7], MONTHS[mo as usize % 12]);
+    let y = saranpod_ui::year();
+    match style {
+        1 => format!("{} {d} {}", &day[..3], &month[..3]),
+        2 => format!("{d} {month} {y}"),
+        3 => format!("{d:02}/{:02}/{y}", mo + 1),
+        4 => format!("{y}-{:02}-{d:02}", mo + 1),
+        _ => format!("{day}, {d} {month}"),
+    }
+}
+
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -896,16 +915,16 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     }
     // no song: the music card is a big clock, so the small one in the status bar goes
     wd::status_bar(g, &app.sys, 48.0, W as f32 - 48.0, app.music.song.is_some());
-    let (wd_, d, mo) = saranpod_ui::date();
     let _ = accent;
 
     // ---- menu: a title card and the list, or tiles and an actions card
     let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
     let rects = menu_rects(app.cfg.tiles);
-    let date = format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]);
+    let date = fmt_date(app.cfg.datefmt);
     if !app.cfg.tiles {
         g.glass(mx, my, mw, 116.0, 36.0);
-        g.glass_text(F::Bold, 44.0, "SaranPod", mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
+        let title = g.fit(F::Bold, 44.0, &app.cfg.title, mw - 60.0);
+        g.glass_text(F::Bold, 44.0, &title, mx + 30.0, my + 62.0, 0xffffffff, Align::Left);
         g.text(F::Med, 23.0, &date, mx + 30.0, my + 94.0, 0x99ffffff, Align::Left);
         g.glass(mx, my + 132.0, mw, mh - 132.0, 36.0);
         for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
@@ -1048,7 +1067,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                 g.text(F::Semi, 28.0, ap, cx + tw / 2.0, mid + size * 0.3, 0xb3ffffff, Align::Right);
             }
             let (wd_, d, mo) = saranpod_ui::date();
-            g.text(F::Semi, 28.0, &format!("{}, {} {}", DAYS[wd_ as usize % 7], d, MONTHS[mo as usize % 12]), cx, mid + size * 0.3 + 56.0, 0xb3ffffff, Align::Center);
+            g.text(F::Semi, 28.0, &fmt_date(app.cfg.datefmt), cx, mid + size * 0.3 + 56.0, 0xb3ffffff, Align::Center);
         }
     }
 

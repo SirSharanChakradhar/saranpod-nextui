@@ -56,6 +56,8 @@ const FALLBACK: &[(u32, u32, &str)] = &[
     (0x0B80, 0x0BFF, "tamil"),
     (0x0C00, 0x0C7F, "telugu"),
     (0x0C80, 0x0CFF, "kannada"),
+    (0x1F000, 0x1FAFF, "emoji"),
+    (0x2600, 0x27BF, "emoji"),
     (0x0000, 0x2FFF, "latin"),
 ];
 
@@ -158,7 +160,10 @@ impl Fonts {
                     let bytes = std::fs::read(format!("{}/fallback/{name}-{w}.ttf", self.dir)).ok()?;
                     Font::from_bytes(bytes, FontSettings::default()).ok()
                 };
-                Some((ld("regular")?, ld("bold")?))
+                // one weight only (emoji): it serves both
+                let reg = ld("regular")?;
+                let bold = ld("bold").or_else(|| ld("regular"))?;
+                Some((reg, bold))
             });
             if let Some((reg, bold)) = pair {
                 let font = if matches!(f, F::Med) { reg } else { bold };

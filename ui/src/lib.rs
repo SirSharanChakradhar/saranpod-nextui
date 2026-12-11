@@ -3,6 +3,7 @@ pub mod claude;
 pub mod gfx;
 pub mod ipc;
 pub mod island;
+pub mod keyboard;
 pub mod media;
 pub mod nowplaying;
 pub mod sys;
@@ -59,6 +60,16 @@ pub fn ampm() -> &'static str {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         if tm.tm_hour < 12 { "AM" } else { "PM" }
+    }
+}
+
+/// The year, e.g. 2026.
+pub fn year() -> i32 {
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm.tm_year + 1900
     }
 }
 
