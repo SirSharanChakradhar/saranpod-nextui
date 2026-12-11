@@ -64,6 +64,12 @@ cargo run -p saranpod-tools --release --bin cuscon -- pack  /path/to/cuscon   # 
 
 Without it, apps use their own pak icons or a letter tile.
 
+Which icon an app gets is decided by its pak folder name, so an app keeps its icon when it is
+deleted and installed again. The order is: `res/icons/app/<name>.png`, then the hand-picked list in
+`res/app-icons.txt` (`App name = cuscon_icon`, or a `.png` path; it covers the Pak Store's tool
+paks), then a pack icon with exactly the app's name, then the pak's own icon, then a word match.
+To change an icon, edit that list.
+
 ## Navidrome
 
 Create `/mnt/SDCARD/.userdata/tg5040/SaranPod/navidrome.cfg`:

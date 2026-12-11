@@ -538,8 +538,31 @@ fn cuscon_index() -> &'static Vec<String> {
     IDX.get_or_init(|| std::fs::read_to_string("res/cuscon/index.txt").unwrap_or_default().lines().map(String::from).collect())
 }
 
+/// The hand-picked icon list (res/app-icons.txt, "App name = icon"), loaded once.
+/// Keyed by the pak folder name, lower-cased, so a reinstalled app gets the same icon.
+fn icon_list() -> &'static std::collections::HashMap<String, String> {
+    static L: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+    L.get_or_init(|| {
+        std::fs::read_to_string("res/app-icons.txt")
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            .collect()
+    })
+}
+
+/// The listed icon's file: a Cuscon name, or a .png path.
+fn listed_icon(name: &str) -> Option<String> {
+    let v = icon_list().get(&name.to_lowercase())?;
+    Some(if v.ends_with(".png") { v.clone() } else { format!("res/cuscon/{v}.png") })
+}
+
 /// Find a Cuscon icon for an app name: "Moonlight" → moonlight, "Pak Store" → pak_store, …
-fn cuscon_match(name: &str) -> Option<String> {
+/// `fuzzy` also tries word matches, which can be wrong, so they come last.
+fn cuscon_match(name: &str, fuzzy: bool) -> Option<String> {
     let idx = cuscon_index();
     let norm: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let words: Vec<&str> = norm.split('_').filter(|w| !w.is_empty()).collect();
@@ -547,6 +570,9 @@ fn cuscon_match(name: &str) -> Option<String> {
     let compact: String = words.concat();
     if let Some(n) = idx.iter().find(|n| **n == joined || n.replace('_', "") == compact) {
         return Some(n.clone());
+    }
+    if !fuzzy {
+        return None;
     }
     // every word of the name appears in the icon name (shortest wins)
     let long: Vec<&&str> = words.iter().filter(|w| w.len() >= 3).collect();
@@ -562,10 +588,21 @@ fn cuscon_match(name: &str) -> Option<String> {
     None
 }
 
+/// The pak folder name ("Files") from its launch.sh path, for icons: the shown name can differ.
+fn pak_name(launch: &str) -> String {
+    let dir = std::path::Path::new(launch).parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    dir.strip_suffix(".pak").map(String::from).unwrap_or(dir)
+}
+
+/// App icon: res/icons/app/<name>.png, then res/app-icons.txt, then an exact Cuscon name,
+/// then the pak's own icon, then a Cuscon word match.
 fn app_icon(app: &mut App, name: &str) -> Option<Pixmap> {
+    let pack = |app: &mut App, fuzzy: bool| cuscon_match(name, fuzzy).and_then(|n| app.theme.file(&format!("res/cuscon/{n}.png"), 144));
     cus(app, "app", name)
-        .or_else(|| cuscon_match(name).and_then(|n| app.theme.file(&format!("res/cuscon/{n}.png"), 144)))
+        .or_else(|| listed_icon(name).and_then(|f| app.theme.file(&f, 144)))
+        .or_else(|| pack(app, false))
         .or_else(|| app.theme.icon(&format!("{SD}/Tools/tg5040"), name))
+        .or_else(|| pack(app, true))
         .or_else(|| app.theme.file("res/cuscon/app_launcher.png", 144))
 }
 
@@ -1165,7 +1202,7 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 let slot = |k: usize| (x + pad + (k % 2) as f32 * step, y + pad + (k / 2) as f32 * step);
                 let draw_one = |g: &mut Gfx, app: &mut App, e: &AppEntry, ix: f32, iy: f32, sz: f32| match e.1.strip_prefix("sys:") {
                     Some(f) => draw_app_icon(g, app, "sys", f, ix, iy, sz),
-                    None => draw_app_icon(g, app, "app", &e.0, ix, iy, sz),
+                    None => draw_app_icon(g, app, "app", &pak_name(&e.1), ix, iy, sz),
                 };
                 for k in 0..big {
                     let (ix, iy) = slot(k);
@@ -1201,7 +1238,7 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 }
                 match cmd.strip_prefix("sys:") {
                     Some(f) => draw_app_icon(g, app, "sys", f, cx - isz / 2.0, y, isz),
-                    None => draw_app_icon(g, app, "app", an, cx - isz / 2.0, y, isz),
+                    None => draw_app_icon(g, app, "app", &pak_name(cmd), cx - isz / 2.0, y, isz),
                 }
                 let l = g.fit(F::Semi, 22.0, an, cw - 20.0);
                 g.text(F::Semi, 22.0, &l, cx, y + isz + 34.0, 0xffffffff, Align::Center);

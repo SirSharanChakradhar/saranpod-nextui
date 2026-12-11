@@ -1,0 +1,108 @@
+# App icons: "App name = icon". The name is the app's folder name without ".pak".
+# The icon is a name from res/cuscon/index.txt (the Cuscon pack), or a .png path.
+# A picture in res/icons/app/<App name>.png wins over this list.
+# Apps not listed here get an exact name match from the pack, then the app's own icon.
+
+# Music & audio
+Ambience = rain
+Audiobookshelf = audiobookshelf
+Boombrick = boom
+Mono = harmony_music
+Musicdisk = droidsound_e
+Rockbox = retro_music
+SideB = vinyl
+Storiies = little_music_player
+Trimpod Classic = musicolet
+
+# Make music
+BRIXEQ = bandlab
+ChooChooTracker = synthesia
+Dronage Terminal = binaural_beats_therapy
+Dronage Zero = hifirecorder
+EUCLIDTRACK = metronome
+Grampus = pagan_music_sequencer
+LGPT = fl_studio_mobile
+ThorTracker = g_stomper_studio
+Twill Studio = piano_melody_pro
+
+# Video & TV
+Kino = nova_video_player
+WiliWili = bilibili
+YouTube Subs = yt_studio
+
+# Reading & learning
+NextFeed = rss_reader
+RepeatNow = ankidroid
+RetroRead = epub_reader
+SDLReader = mupdf_mini
+WeRead = kindle
+
+# Everyday
+8bit-Numera = calculator
+BMO = ai_chatbot
+Fireplace = campfire
+Nimbus = breezyweather
+NothingClock = nclock
+Paws = tomato_pomodoro
+RaceSlate = flashscore
+
+# Games & ROMs
+Collections Editor = my_game_collection
+Favorite Toggle = heartbeat
+Favorites = bookmarks
+Game Manager = game_launcher
+Gen1Recomp = pokemon_home
+Gift Code = gift_card_guard
+Grout = s3drive
+Itch-io = game_space
+Netplay = _2_player_games
+Pokemon Manager = simple_pokedex
+PRGC Tracker = startracker
+RA Explorer = game_centre
+CheevoScraper = achievers
+Random Game = dice
+ReminisLink = foldersync
+Rom Inspector = inspector
+Romoogle = deepsearch
+Search = search
+Slotlike = lge_gamelauncher
+Map.txt Generator = file_viewer
+M3U Manager = music_theory_companion
+Artwork Scraper = image_toolbox
+ScrapeGoat = imagesearchman
+Another Cheat Downloader = downloader
+Cheat Downloader Offline = downloads
+Cheat Manager = hack
+RetroArch Core Saves = databackup_alpha
+Fuhgeddaboudit = duplicate_cleaner
+Overlays = wallpaper_changer
+Fugazi = glitch_fx
+Shortcuts = shortcut_maker
+Porty McPortface - Miyoo Flip (my355) = apk_explorer_and_editor
+
+# Photos
+Screenshot Monitor = screen_recorder
+Screenshots = screenshot_pro
+
+# Connect & share
+Cloud Backups = swift_backup
+FTP Server = andftp
+HTTP Filebrowser = file_manager
+HTTP Server = http_file_server
+Syncthing = syncthing_fork
+Tailscale = tailscale
+Central Scrutinizer = dev_tools
+Pocket Controller = ps_remote_play
+Joe's Calibrage = x_gamepad_tester
+
+# System
+Auto Power Off = sleeptimer
+Base Jumper = update_me
+DotClean = cache_cleaner
+Report = miui_bugreport
+Restart ADB = adb
+Simple Mode = focus_launcher
+Startup Speeder Upper = fast_speed_test
+Status LED = led_me_know
+Speed = speedtest_by_ookla
+Updater = apkupdater
