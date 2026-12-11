@@ -1,6 +1,6 @@
 //! Settings, in the style of macOS System Settings / iOS 27: a sidebar of categories on the
 //! left, and on the right grouped glass panels of rows with switches, sliders and pop-up buttons.
-use super::{default_music_app, pak_launch, set_default_music_app, sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT, MUSIC_APPS};
+use super::{default_music_app, pak_launch, set_default_music_app, sysd, App, Theme, B_A, B_B, B_MENU, B_SELECT, B_X, MUSIC_APPS};
 use saranpod_ui::gfx::{self, Align, Gfx, F, H, W};
 use saranpod_ui::nowplaying::{self, STYLES, WIDGET_STYLES};
 use saranpod_ui::theme::{accent_choice, set_accent_choice, ACCENTS};
@@ -25,6 +25,7 @@ enum Ctl {
     Slider(i32, i32, i32),                     // value, min, max
     Popup(usize, Vec<&'static str>, Vec<u32>), // choice, options, colour dots (or none)
     Info(String),
+    Button(String), // a row that does something on A; the text is shown on the right
 }
 
 struct SRow {
@@ -72,10 +73,21 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                 ],
             },
         ],
-        "Bluetooth" => vec![
-            Group { title: "", rows: vec![row("bluetooth", "Bluetooth", Ctl::Toggle(st.bluetooth))] },
-            Group { title: "My devices", rows: vec![info("Connected", if out_kind == "bluetooth" { out_name.clone() } else { "None".into() })] },
-        ],
+        "Bluetooth" => {
+            let _ = &out_kind;
+            let mut groups = vec![Group { title: "", rows: vec![row("bluetooth", "Bluetooth", Ctl::Toggle(st.bluetooth))] }];
+            if st.bluetooth {
+                bt::watch();
+                let b = bt::STATE.lock().unwrap();
+                let mine: Vec<SRow> = b.devs.iter().filter(|d| d.paired).map(|d| row(bt::key(&d.mac), d.label(), Ctl::Button(d.status(&b.busy)))).collect();
+                groups.push(Group { title: "My devices", rows: if mine.is_empty() { vec![info("None yet", "")] } else { mine } });
+                let mut other: Vec<SRow> = vec![row("bt-scan", "Search for devices", Ctl::Button(if b.scanning { "Searching…".into() } else { "Search".into() }))];
+                other.extend(b.devs.iter().filter(|d| !d.paired && d.named()).map(|d| row(bt::key(&d.mac), d.label(), Ctl::Button(d.status(&b.busy)))));
+                groups.push(Group { title: "Other devices", rows: other });
+                groups.push(Group { title: "", rows: vec![info("Tip", "A: connect · X: forget")] });
+            }
+            groups
+        }
         "Sound" => vec![
             Group { title: "Output", rows: vec![info("Playing through", out_name.clone())] },
             Group { title: "Music", rows: vec![row("musicapp", "Music app", Ctl::Popup(music_app_index(), music_apps(), vec![]))] },
@@ -216,6 +228,23 @@ fn toggle(app: &mut App, key: &str) {
     }
 }
 
+/// A on a button row.
+fn press(app: &mut App, key: &str) {
+    if key == "bt-scan" {
+        bt::scan();
+        app.toast("Put your device in pairing mode");
+    } else if let Some(mac) = bt::mac_of(key) {
+        let b = bt::STATE.lock().unwrap();
+        let cmd = match b.devs.iter().find(|d| d.mac == mac) {
+            Some(d) if d.connected => "bt-disconnect",
+            Some(d) if d.paired => "bt-connect",
+            _ => "bt-pair",
+        };
+        drop(b);
+        bt::act(cmd, &mac);
+    }
+}
+
 fn slide(app: &mut App, key: &str, d: i32) {
     match key {
         "brightness" => app.sys.set_brightness(app.sys.brightness() + d),
@@ -306,8 +335,17 @@ pub fn button(app: &mut App, b: u8) {
         (B_A, None) => match cur {
             Some((k, true, _)) => toggle(app, k),
             Some((_, _, Some(i))) => ui.popup = Some(i),
+            Some((k, false, None)) => press(app, k),
             _ => {}
         },
+        (B_X, None) if ui.right => {
+            if let Some((k, ..)) = cur {
+                if let Some(mac) = bt::mac_of(k) {
+                    bt::act("bt-forget", &mac);
+                    app.toast("Forgetting device");
+                }
+            }
+        }
         (B_B, None) if ui.right => ui.right = false,
         (B_B, None) | (B_MENU, _) => close = true,
         (B_SELECT, _) => app.cc = Some(0),
@@ -512,6 +550,11 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
                     let t = g.fit(F::Med, 23.0, v, pw * 0.55);
                     g.text(F::Med, 23.0, &t, rx, cy + 8.0, 0x99ffffff, Align::Right);
                 }
+                Ctl::Button(v) => {
+                    let col = if v == "Connected" { GREEN } else if on { accent } else { 0x99ffffff };
+                    g.text(F::Semi, 23.0, v, rx - 26.0, cy + 8.0, col, Align::Right);
+                    g.chevron(rx - 6.0, cy, 0x66ffffff);
+                }
             }
         }
     }
@@ -602,4 +645,129 @@ fn preview(g: &mut Gfx, app: &mut App, key: &str, style: usize) -> Pixmap {
         u.preview = Some((tag, pic.clone()));
     }
     pic
+}
+
+/// Bluetooth devices: listed, searched for and paired through saranpod-sysd, on threads,
+/// so the Settings screen never waits on Bluetooth.
+mod bt {
+    use std::collections::HashMap;
+    use std::process::Command;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    pub struct Dev {
+        pub mac: String,
+        pub name: String,
+        pub paired: bool,
+        pub connected: bool,
+        pub icon: String,
+    }
+
+    impl Dev {
+        /// A real name, not just the address with dashes.
+        pub fn named(&self) -> bool {
+            !self.name.is_empty() && self.name.replace('-', ":") != self.mac
+        }
+        pub fn label(&self) -> String {
+            if self.named() { self.name.clone() } else { self.mac.clone() }
+        }
+        pub fn status(&self, busy: &Option<(String, String)>) -> String {
+            match busy {
+                Some((m, what)) if *m == self.mac => what.clone(),
+                _ if self.connected => "Connected".into(),
+                _ if self.paired => "Not connected".into(),
+                _ => "Pair".into(),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Bt {
+        pub devs: Vec<Dev>,
+        pub busy: Option<(String, String)>, // (MAC, "Pairing…")
+        pub scanning: bool,
+        seen: Option<Instant>, // last time the page was drawn
+        polling: bool,
+    }
+
+    pub static STATE: LazyLock<Mutex<Bt>> = LazyLock::new(|| Mutex::new(Bt::default()));
+    /// Row keys are &'static str: one leaked string per device address, made once.
+    static KEYS: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub fn key(mac: &str) -> &'static str {
+        let mut k = KEYS.lock().unwrap();
+        k.entry(mac.to_string()).or_insert_with(|| Box::leak(format!("bt:{mac}").into_boxed_str()))
+    }
+
+    pub fn mac_of(key: &str) -> Option<String> {
+        key.strip_prefix("bt:").map(String::from)
+    }
+
+    fn sysd_out(args: &[&str]) -> String {
+        Command::new("/usr/saranpod/bin/saranpod-sysd").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    }
+
+    fn refresh() {
+        let devs: Vec<Dev> = sysd_out(&["bt-devices"])
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('|').collect();
+                (f.len() >= 5).then(|| Dev { mac: f[0].into(), name: f[1].into(), paired: f[2] == "true", connected: f[3] == "true", icon: f[4].into() })
+            })
+            .collect();
+        let mut s = STATE.lock().unwrap();
+        s.devs = devs;
+        // connected and paired first, then by name
+        s.devs.sort_by_key(|d| (!d.connected, !d.paired, d.name.to_lowercase()));
+    }
+
+    /// Keep the list fresh while the Bluetooth page is on screen.
+    pub fn watch() {
+        let mut s = STATE.lock().unwrap();
+        s.seen = Some(Instant::now());
+        if s.polling {
+            return;
+        }
+        s.polling = true;
+        drop(s);
+        std::thread::spawn(|| loop {
+            refresh();
+            std::thread::sleep(Duration::from_secs(2));
+            let mut s = STATE.lock().unwrap();
+            if s.seen.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                s.polling = false;
+                return;
+            }
+        });
+    }
+
+    pub fn scan() {
+        let mut s = STATE.lock().unwrap();
+        if s.scanning {
+            return;
+        }
+        s.scanning = true;
+        drop(s);
+        std::thread::spawn(|| {
+            sysd_out(&["bt-scan", "20"]);
+            STATE.lock().unwrap().scanning = false;
+            refresh();
+        });
+    }
+
+    pub fn act(cmd: &'static str, mac: &str) {
+        let what = match cmd {
+            "bt-pair" => "Pairing…",
+            "bt-connect" => "Connecting…",
+            "bt-disconnect" => "Disconnecting…",
+            _ => "Forgetting…",
+        };
+        STATE.lock().unwrap().busy = Some((mac.to_string(), what.into()));
+        let mac = mac.to_string();
+        std::thread::spawn(move || {
+            sysd_out(&[cmd, &mac]);
+            STATE.lock().unwrap().busy = None;
+            refresh();
+        });
+    }
 }

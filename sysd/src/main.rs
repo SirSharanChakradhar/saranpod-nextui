@@ -232,6 +232,30 @@ fn bt_connected() -> Option<String> {
         .map(String::from)
 }
 
+/// Headphones can be connected (their buttons work) without the audio link BlueALSA plays
+/// through: then every app fails with "PCM not found". Ask for the profiles again when
+/// that has lasted a few checks (detect_sink runs every 3 s).
+fn bt_heal_audio(mac: &str) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static MISSING: AtomicU32 = AtomicU32::new(0);
+    let path = format!("/org/bluealsa/hci0/dev_{}/a2dpsrc", mac.replace(':', "_"));
+    let objs = run("dbus-send", &["--system", "--print-reply", "--dest=org.bluealsa", "/org/bluealsa", "org.freedesktop.DBus.ObjectManager.GetManagedObjects"]);
+    if objs.contains(&path) {
+        MISSING.store(0, Ordering::Relaxed);
+        return;
+    }
+    if MISSING.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+        MISSING.store(0, Ordering::Relaxed);
+        log(&format!("{mac} is connected without its audio link: connecting it again"));
+        let mac = mac.to_string();
+        std::thread::spawn(move || {
+            run("bluetoothctl", &["disconnect", &mac]);
+            sleep(Duration::from_secs(2));
+            run("bluetoothctl", &["--timeout", "15", "connect", &mac]);
+        });
+    }
+}
+
 /// Pick the output: USB DAC, else Bluetooth headphones, else the Brick itself.
 /// Returns (sink, contents of ~/.asoundrc).
 fn detect_sink() -> (i32, String) {
@@ -239,6 +263,7 @@ fn detect_sink() -> (i32, String) {
         return (hw::SINK_USB, format!("pcm.!default {{\n    type hw\n    card {c}\n}}\nctl.!default {{\n    type hw\n    card {c}\n}}\n"));
     }
     if let Some(mac) = bt_connected() {
+        bt_heal_audio(&mac);
         return (
             hw::SINK_BLUETOOTH,
             format!(
@@ -592,6 +617,46 @@ fn main() {
         Some("wifi") => {
             hw::update(|s| s.wifi = on(1));
             wifi(on(1));
+        }
+        // Bluetooth devices, for Settings: one line each, "MAC|name|paired|connected|icon"
+        Some("bt-devices") => {
+            for line in run("bluetoothctl", &["devices"]).lines() {
+                let mut w = line.splitn(3, ' ');
+                let (Some("Device"), Some(mac), name) = (w.next(), w.next(), w.next()) else { continue };
+                let info = run("bluetoothctl", &["info", mac]);
+                let field = |k: &str| info.lines().find_map(|l| l.trim().strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
+                let name = Some(field("Name:")).filter(|n| !n.is_empty()).unwrap_or_else(|| name.unwrap_or("").to_string());
+                println!("{mac}|{name}|{}|{}|{}", field("Paired:") == "yes", field("Connected:") == "yes", field("Icon:"));
+            }
+        }
+        // look for devices in pairing mode for a while
+        Some("bt-scan") => {
+            let secs = a.get(1).cloned().unwrap_or_else(|| "20".into());
+            run("bluetoothctl", &["pairable", "on"]);
+            run("bluetoothctl", &["--timeout", &secs, "scan", "on"]);
+        }
+        Some("bt-pair") | Some("bt-connect") | Some("bt-disconnect") | Some("bt-forget") => {
+            let Some(mac) = a.get(1).filter(|m| m.len() == 17) else { return };
+            match a[0].as_str() {
+                "bt-pair" => {
+                    log(&format!("pairing {mac}"));
+                    run("bluetoothctl", &["--timeout", "25", "pair", mac]);
+                    run("bluetoothctl", &["trust", mac]);
+                    run("bluetoothctl", &["--timeout", "15", "connect", mac]);
+                }
+                "bt-connect" => {
+                    run("bluetoothctl", &["--timeout", "15", "connect", mac]);
+                }
+                "bt-disconnect" => {
+                    run("bluetoothctl", &["disconnect", mac]);
+                }
+                _ => {
+                    log(&format!("forgetting {mac}"));
+                    run("bluetoothctl", &["remove", mac]);
+                }
+            }
+            let info = run("bluetoothctl", &["info", mac]);
+            println!("{}", if info.contains("Connected: yes") { "connected" } else if info.contains("Paired: yes") { "paired" } else { "not paired" });
         }
         Some("bt") => {
             hw::update(|s| s.bluetooth = on(1));
