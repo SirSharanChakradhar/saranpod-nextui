@@ -8,7 +8,7 @@ use saranpod_ui::widgets as wd;
 use tiny_skia::Pixmap;
 
 /// (name, glyph, icon colour) — iOS Settings colours.
-const CATS: [(&str, &str, u32); 8] = [
+const CATS: [(&str, &str, u32); 9] = [
     ("Wi-Fi", "wifi", 0xff0a84ff),
     ("Bluetooth", "bluetooth", 0xff0a84ff),
     ("Sound", "speaker", 0xffff375f),
@@ -16,6 +16,7 @@ const CATS: [(&str, &str, u32); 8] = [
     ("Appearance", "palette", 0xff48484a),
     ("Home Screen", "apps", 0xffff9f0a),
     ("Battery", "bolt", 0xff30d158),
+    ("Sharing", "laptop", 0xff0a84ff),
     ("About", "info", 0xff8e8e93),
 ];
 
@@ -45,6 +46,9 @@ pub struct SetUi {
     popup: Option<usize>, // open pop-up menu: highlighted option
     preview: Option<(String, Pixmap)>, // style preview picture, and what it shows
 }
+
+/// Present while Remote Login is turned off (saranpod-sshd waits for it to go).
+const SSH_OFF: &str = "/usr/saranpod/data/ssh-off";
 
 fn row(key: &'static str, label: impl Into<String>, ctl: Ctl) -> SRow {
     SRow { key, label: label.into(), ctl }
@@ -119,6 +123,27 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                 rows: vec![row("clock12", "12-hour clock", Ctl::Toggle(app.cfg.clock12)), row("clocks", "Clock widgets", Ctl::Toggle(app.cfg.clocks))],
             },
         ],
+        "Sharing" => {
+            let on = !std::path::Path::new(SSH_OFF).exists();
+            let listening = std::fs::read_to_string("/proc/net/tcp").map(|t| t.contains(":0016 00000000:0000 0A")).unwrap_or(false);
+            let ip = if app.stats.ip.is_empty() { "<Brick's IP>".to_string() } else { app.stats.ip.clone() };
+            vec![
+                Group { title: "", rows: vec![row("ssh", "Remote Login (SSH)", Ctl::Toggle(on))] },
+                Group {
+                    title: "Connect from a computer",
+                    rows: vec![
+                        info("Command", format!("ssh root@{ip}")),
+                        info("Status", match (on, listening) {
+                            (true, true) => "On · port 22",
+                            (true, false) => "Starting…",
+                            (false, _) => "Off",
+                        }),
+                        info("Sign-in", "SSH key only"),
+                        info("Also", "SFTP and scp"),
+                    ],
+                },
+            ]
+        }
         "Battery" => {
             let (b, chg) = app.sys.battery();
             vec![Group { title: "", rows: vec![info("Battery level", format!("{b}%")), info("Power", if chg { "Charging" } else { "On battery" })] }]
@@ -162,6 +187,15 @@ fn toggle(app: &mut App, key: &str) {
             let on = if key == "wifi" { !st.wifi } else { !st.bluetooth };
             sysd(&[if key == "wifi" { "wifi" } else { "bt" }, if on { "on" } else { "off" }]);
             saranpod_hw::update(|x| if key == "wifi" { x.wifi = on } else { x.bluetooth = on });
+        }
+        "ssh" => {
+            // off: saranpod-sshd is stopped and waits (boot.sh restarts it) until this file is gone
+            if std::path::Path::new(SSH_OFF).exists() {
+                let _ = std::fs::remove_file(SSH_OFF);
+            } else {
+                let _ = std::fs::write(SSH_OFF, "");
+                let _ = std::process::Command::new("killall").arg("saranpod-sshd").status();
+            }
         }
         "wallpaper" => {
             app.cfg.wallpaper = !app.cfg.wallpaper;

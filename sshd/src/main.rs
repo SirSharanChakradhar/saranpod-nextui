@@ -343,9 +343,20 @@ impl russh::server::Handler for Client {
     }
 }
 
+/// Present while Remote Login is turned off in Settings.
+const SSH_OFF: &str = "/usr/saranpod/data/ssh-off";
+
 #[tokio::main]
 async fn main() {
     let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(22);
+    // Settings → Remote Login off: wait here (boot.sh would only start us again) until it is on
+    let off = std::path::Path::new(SSH_OFF);
+    if off.exists() {
+        log("Remote Login is off (Settings)");
+        while off.exists() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
     let config = russh::server::Config {
         keys: vec![host_key()],
         auth_rejection_time: std::time::Duration::from_secs(1),

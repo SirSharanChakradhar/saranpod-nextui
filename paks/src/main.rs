@@ -122,13 +122,13 @@ fn run(launch: &str, extra: &[String]) -> i32 {
         let _ = std::fs::remove_file(&l);
         let _ = std::os::unix::fs::symlink(&me, &l);
     }
-    let path = format!("{compat}:{}", std::env::var("PATH").unwrap_or_default());
+    let path = format!("{compat}:/mnt/SDCARD/.system/tg5040/bin:/usr/trimui/bin:{}", std::env::var("PATH").unwrap_or_default());
 
     // opening a pak again re-attaches to its background part, so it is no longer "left behind"
     let pak_name = pak.file_name().map(|n| n.to_string_lossy().trim_end_matches(".pak").to_string()).unwrap_or_default();
     let _ = std::fs::remove_file(format!("{BG}/{pak_name}"));
 
-    let status = std::process::Command::new("/bin/sh").arg(launch).args(extra).current_dir(pak).env("PATH", path).status();
+    let status = std::process::Command::new("/bin/sh").arg(launch).args(extra).current_dir(pak).envs(nextui_env()).env("PATH", path).status();
 
     for t in mounted.iter().rev() {
         unsafe { libc::umount2(cstr(t).as_ptr(), libc::MNT_DETACH) };
@@ -147,6 +147,36 @@ fn run(launch: &str, extra: &[String]) -> i32 {
 }
 
 const BG: &str = "/tmp/saranpod-bg";
+
+/// The environment NextUI gives every pak (MinUI.pak/launch.sh), so paks written for NextUI find
+/// their folders, libraries and the device name.
+fn nextui_env() -> Vec<(String, String)> {
+    let sd = "/mnt/SDCARD";
+    let plat = "tg5040";
+    let sys = format!("{sd}/.system/{plat}");
+    let user = format!("{sd}/.userdata/{plat}");
+    let get = |k: &str| std::env::var(k).unwrap_or_default();
+    let mut v: Vec<(String, String)> = vec![
+        ("PLATFORM".into(), plat.into()),
+        ("DEVICE".into(), "brick".into()),
+        ("IS_NEXT".into(), "yes".into()),
+        ("SDCARD_PATH".into(), sd.into()),
+        ("BIOS_PATH".into(), format!("{sd}/Bios")),
+        ("ROMS_PATH".into(), format!("{sd}/Roms")),
+        ("SAVES_PATH".into(), format!("{sd}/Saves")),
+        ("CHEATS_PATH".into(), format!("{sd}/Cheats")),
+        ("SYSTEM_PATH".into(), sys.clone()),
+        ("CORES_PATH".into(), format!("{sys}/cores")),
+        ("USERDATA_PATH".into(), user.clone()),
+        ("SHARED_USERDATA_PATH".into(), format!("{sd}/.userdata/shared")),
+        ("LOGS_PATH".into(), format!("{user}/logs")),
+        ("HOOKS_PATH".into(), format!("{user}/.hooks")),
+        ("HOME".into(), user.clone()),
+        ("LD_LIBRARY_PATH".into(), format!("{sys}/lib:/usr/trimui/lib:{}", get("LD_LIBRARY_PATH")).trim_end_matches(':').to_string()),
+    ];
+    v.push(("TRIMUI_MODEL".into(), "Trimui Brick".into())); // what NextUI reads out of MainUI
+    v
+}
 
 /// Processes running a program from inside `dir` (or with it on their command line).
 fn pak_processes(dir: &str) -> Vec<i32> {

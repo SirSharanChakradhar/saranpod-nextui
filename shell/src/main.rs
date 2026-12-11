@@ -306,7 +306,27 @@ fn collection(name: &str) -> Vec<Rom> {
     std::fs::read_to_string(format!("{SD}/Collections/{name}.txt")).unwrap_or_default().lines().filter_map(|l| rom_from_path(l.trim(), None)).collect()
 }
 
-/// Tool paks (except SaranPod's own).
+/// NextUI's own system paks and paks Saran already does itself: not shown in Apps (the paks stay on
+/// the SD card, so NextUI still has them if the Brick is started the old way).
+const HIDDEN: [&str; 17] = [
+    "Settings", "Battery", "Clock", "Input", "LedControl", "Bootlogo", "Game Tracker", // NextUI settings → Saran Settings
+    "Updater",                                                                          // would install NextUI over Saran
+    "Remove Loading", "Startup Speeder Upper", "Aesthetics", "Shaper", "Simple Mode",   // NextUI start-up and theme
+    "Fontleroy",                                                                         // its fonts are in Saran
+    "SSH Server", "NativeSSH",                                                           // Saran has SSH (Settings → Remote Login)
+    "Pocket Controller",
+];
+
+/// Paks whose name is the same as a Saran app: shown under their own name instead.
+fn display_name_of(pak: &str) -> String {
+    match pak {
+        "Files" => "NextCommander".into(),
+        "Music Player" => "NextUI Music Player".into(),
+        _ => pak.into(),
+    }
+}
+
+/// Tool paks (except SaranPod's own and HIDDEN): (shown name, launch.sh).
 fn apps() -> Vec<(String, String)> {
     let dir = format!("{SD}/Tools/tg5040");
     let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -315,10 +335,10 @@ fn apps() -> Vec<(String, String)> {
                 .filter_map(|e| {
                     let f = e.file_name().to_string_lossy().into_owned();
                     let name = f.strip_suffix(".pak")?.to_string();
-                    if name.starts_with("SaranPod") || !e.path().join("launch.sh").exists() {
+                    if name.starts_with("SaranPod") || HIDDEN.contains(&name.as_str()) || !e.path().join("launch.sh").exists() {
                         return None;
                     }
-                    Some((name, e.path().join("launch.sh").to_string_lossy().into_owned()))
+                    Some((display_name_of(&name), e.path().join("launch.sh").to_string_lossy().into_owned()))
                 })
                 .collect()
         })
@@ -330,13 +350,21 @@ fn apps() -> Vec<(String, String)> {
 // ---------------------------------------------------------------- App Library (iOS style)
 
 /// App Library categories: Tool paks are sorted into these by name; the rest go in "Other".
-const CATS: [(&str, &[&str]); 6] = [
-    ("Games", &["Game Tracker", "Brick Controller", "PortMaster", "RetroArch", "PPSSPP"]),
-    ("Music & Media", &["ClassicPod", "Music Player", "Navidrome", "Plex Music", "UIPod", "Media Player", "Gallery", "Immich Sync", "Moonlight", "Kodi"]),
-    ("Customise", &["Aesthetics", "Bootlogo", "Fontleroy", "LED'oh!", "LedControl", "Shaper", "Remove Loading"]),
-    ("Utilities", &["Files", "Clock", "Battery", "Tuner", "Input", "Speed", "Swap", "MeshClient"]),
-    ("Developer", &["Developer", "NativeSSH", "SSH Server", "Remote Terminal", "Terminal"]),
-    ("System", &["Settings", "Pak Store", "Updater"]),
+const CATS: [(&str, &[&str]); 7] = [
+    ("Games", &["Brick Controller", "PortMaster", "RetroArch", "PPSSPP", "Gen1Recomp", "Netplay", "Moonlight"]),
+    ("Music & Media", &[
+        "ClassicPod", "NextUI Music Player", "Navidrome", "Plex Music", "UIPod", "Trimpod Classic", "Rockbox", "Mono", "SideB",
+        "Boombrick", "Audiobookshelf", "Storiies", "Ambience", "Musicdisk", "Media Player", "Kino", "Tuner", "WiliWili",
+        "Gallery", "Screenshots", "Immich Sync", "Kodi",
+    ]),
+    ("Reading", &["SDLReader", "RetroRead", "WeRead", "NextFeed", "RepeatNow"]),
+    ("Create", &["LGPT", "ChooChooTracker", "ThorTracker", "Twill Studio", "Grampus", "BRIXEQ", "EUCLIDTRACK", "Dronage Terminal", "Dronage Zero"]),
+    ("Utilities", &[
+        "NextCommander", "Speed", "Swap", "MeshClient", "Nimbus", "8bit-Numera", "Paws", "NothingClock", "Fireplace", "BMO",
+        "RaceSlate", "YouTube Subs", "Auto Power Off", "DotClean", "LED'oh!",
+    ]),
+    ("Connect", &["Syncthing", "FTP Server", "HTTP Server", "HTTP Filebrowser", "Cloud Backups", "Tailscale", "Pak Store"]),
+    ("Developer", &["Developer", "Remote Terminal", "Terminal", "Report", "Screenshot Monitor"]),
 ];
 
 type AppEntry = (String, String); // (name, launch.sh) — or (console name, "sys:<Roms folder>")
@@ -592,9 +620,9 @@ impl App {
         self.quit = true;
     }
 
-    fn launch_pak(&mut self, name: &str) {
+    fn launch_pak(&mut self, launch_sh: &str) {
         // through saranpod-paks: the pak's menus and messages are drawn in Saran's style
-        let sh = format!("'{SD}/Tools/tg5040/{}.pak/launch.sh'", name.replace('\'', "'\\''"));
+        let sh = format!("'{}'", launch_sh.replace('\'', "'\\''"));
         let run = if std::path::Path::new(PAKS).exists() { format!("{PAKS} run ") } else { String::new() };
         self.launch(format!("{run}{sh}"));
     }
@@ -2016,7 +2044,7 @@ fn main() {
                                                 let folder = format!("{SD}/Roms/{f}");
                                                 app.push(&name, "‹ Games", items, Some(folder), false);
                                             }
-                                            None => app.launch_pak(&name),
+                                            None => app.launch_pak(&cmd),
                                         }
                                     }
                                 }

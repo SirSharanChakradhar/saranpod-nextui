@@ -34,7 +34,7 @@ saranpod-sysd init
 # 3. SSH (saranpod-sshd; if it isn't listening on port 22 within 3 s, the old dropbear from the SD card as a safety net)
 ( while :; do saranpod-sshd 22; sleep 2; done ) &
 n=0; while ! grep -q ":0016 00000000:0000 0A" /proc/net/tcp && [ $n -lt 6 ]; do sleep 0.5; n=$((n + 1)); done
-grep -q ":0016 00000000:0000 0A" /proc/net/tcp || { echo "saranpod-sshd not up, starting dropbear"; "$T/SSH Server.pak/bin/on-boot"; }
+[ -f "$SP/data/ssh-off" ] || grep -q ":0016 00000000:0000 0A" /proc/net/tcp || { echo "saranpod-sshd not up, starting dropbear"; "$T/SSH Server.pak/bin/on-boot"; }
 
 # fonts and icons live on the internal UDISK partition (/mnt/UDISK/saranpod); wait for it (up to 5 s)
 n=0; while ! grep -q " /mnt/UDISK " /proc/mounts && [ $n -lt 10 ]; do sleep 0.5; n=$((n + 1)); done

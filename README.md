@@ -129,7 +129,7 @@ No NextUI and no stock menu run, and every program on top of the stock firmware 
 |---|---|
 | `saranpod-shell`, `saranpod-music` | home screen, Music |
 | `saranpod-sysd` (`sysd/`) | volume keys (MENU + volume = brightness, SELECT + volume = colour temperature), side mute switch, headphone jack, audio output (speaker / headphones / Bluetooth / USB DAC), CPU policy, LEDs, Wi-Fi and Bluetooth start-up, power off and restart |
-| `saranpod-sshd` (`sshd/`) | SSH: public-key login, commands, terminal, SFTP/scp (built on [russh](https://github.com/Eugeny/russh)) |
+| `saranpod-sshd` (`sshd/`) | SSH: public-key login, commands, terminal, SFTP/scp (built on [russh](https://github.com/Eugeny/russh)); turned on and off in Settings → Sharing → Remote Login (`/usr/saranpod/data/ssh-off`) |
 | `saranpod-paks` (`paks/`) | runs NextUI/MinUI pak apps from Apps, drawn in Saran's style without changing the paks (see below) |
 | `saranpod-hw` (`hw/`) | shared library: settings file, volume, backlight, display colour and calibration |
 
@@ -160,6 +160,10 @@ design (glass cards, iOS switches, accent colour, chosen font):
 | `show2.elf` | NextUI's loading screen: a glass card with a progress bar (`/tmp/show2.fifo`: `TEXT:`, `PROGRESS:`, `QUIT`) |
 | `say` | a one-line message |
 | `minui-power-control` | nothing (saranpod-sysd already handles the power button) |
+
+Paks get the same environment NextUI gives them (`DEVICE=brick`, `SYSTEM_PATH`, `SHARED_USERDATA_PATH`,
+`ROMS_PATH`, …). Apps hides NextUI's own system paks and paks Saran replaces (Settings, Battery, Clock,
+Updater, SSH Server, Fontleroy, …, see `HIDDEN` in `shell/src/main.rs`); they stay on the SD card for NextUI.
 
 SaranPod starts every pak as `saranpod-paks run '<pak>/launch.sh'`. That bind-mounts the helper over
 every copy the pak bundles (any platform folder, also names like `minui-list-tg5040`) and over NextUI's
