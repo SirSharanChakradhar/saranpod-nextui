@@ -25,7 +25,7 @@ impl Sys {
         let s = hw::load();
         match s.sink {
             hw::SINK_BLUETOOTH => ("bluetooth", self.bt_name()),
-            hw::SINK_USB => ("usb", "USB Audio".into()),
+            hw::SINK_USB => ("headphones", "USB Headphones".into()),
             _ if s.jack => ("headphones", "Headphones".into()),
             _ => ("speaker", "Brick Speaker".into()),
         }

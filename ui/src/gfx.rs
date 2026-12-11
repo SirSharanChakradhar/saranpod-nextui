@@ -132,6 +132,9 @@ impl Fonts {
     }
 }
 
+static MARQUEE_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MARQUEE_START: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = std::sync::Mutex::new(None);
+
 pub struct Gfx {
     pub px: Pixmap,
     pub fonts: Fonts,
@@ -235,7 +238,58 @@ impl Gfx {
 
     /// Draw text with baseline at y. Returns the advance width.
     pub fn text(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, argb: u32, align: Align) -> f32 {
+        self.text_in(f, size, s, x, y, argb, align, None)
+    }
+
+    /// Text that fits in w is drawn as usual; longer text scrolls sideways (a marquee),
+    /// pausing at the start each time round. Returns the width used.
+    pub fn marquee(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, w: f32, argb: u32, align: Align) -> f32 {
+        let tw = self.fonts.width(f, size, s);
+        if tw <= w {
+            return self.text(f, size, s, x, y, argb, align);
+        }
+        let left = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        // each title starts from the beginning when it first appears
+        let started = {
+            let mut m = MARQUEE_START.lock().unwrap();
+            let m = m.get_or_insert_with(std::collections::HashMap::new);
+            if m.len() > 32 {
+                m.clear();
+            }
+            *m.entry(s.to_string()).or_insert_with(std::time::Instant::now)
+        };
+        let gap = size * 2.0;
+        let period = tw + gap;
+        let (pause, speed) = (2.0f32, 45.0f32);
+        let cycle = pause + period / speed;
+        let ph = started.elapsed().as_secs_f32() % cycle;
+        let off = if ph < pause { 0.0 } else { (ph - pause) * speed };
+        MARQUEE_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let clip = Some((left, left + w));
+        self.text_in(f, size, s, left - off, y, argb, Align::Left, clip);
+        self.text_in(f, size, s, left - off + period, y, argb, Align::Left, clip);
+        w
+    }
+
+    /// True if a marquee was drawn since the last `marquee_reset` (keep redrawing).
+    pub fn marquee_live() -> bool {
+        MARQUEE_LIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn marquee_reset() {
+        MARQUEE_LIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Text, optionally clipped to x0..x1 with soft faded edges.
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, argb: u32, align: Align, clip: Option<(f32, f32)>) -> f32 {
         let w = self.fonts.width(f, size, s);
+        let (cx0, cx1) = clip.map(|(a, b)| (a.round() as i32, b.round() as i32)).unwrap_or((i32::MIN, i32::MAX));
+        let fade = 18i32;
         let mut pen = match align {
             Align::Left => x,
             Align::Center => x - w / 2.0,
@@ -263,10 +317,16 @@ impl Gfx {
                 }
                 for colx in 0..m.width as i32 {
                     let pxx = gx + colx;
-                    if pxx < 0 || pxx >= pw {
+                    if pxx < 0 || pxx >= pw || pxx < cx0 || pxx >= cx1 {
                         continue;
                     }
-                    let a = cov[(row * m.width as i32 + colx) as usize] as u32 * ca / 255;
+                    let mut a = cov[(row * m.width as i32 + colx) as usize] as u32 * ca / 255;
+                    if clip.is_some() {
+                        let edge = (pxx - cx0).min(cx1 - 1 - pxx);
+                        if edge < fade {
+                            a = a * edge.max(0) as u32 / fade as u32;
+                        }
+                    }
                     if a == 0 {
                         continue;
                     }

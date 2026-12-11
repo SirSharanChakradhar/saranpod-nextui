@@ -868,8 +868,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
                 let (ts, as_) = if xl { (50.0, 30.0) } else { (40.0, 26.0) };
                 let top = uy + if xl { 120.0 } else { 40.0 };
                 g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, mx2, top, accent, Align::Left);
-                let t = g.fit(F::Bold, ts, &sg.title, mw2);
-                g.text(F::Bold, ts, &t, mx2, top + ts + 14.0, 0xffffffff, Align::Left);
+                g.marquee(F::Bold, ts, &sg.title, mx2, top + ts + 14.0, mw2, 0xffffffff, Align::Left);
                 let a = g.fit(F::Semi, as_, &sg.artist, mw2);
                 g.text(F::Semi, as_, &a, mx2, top + ts + as_ + 26.0, 0xb3ffffff, Align::Left);
             } else {
@@ -884,8 +883,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             if !xl {
                 g.text(F::Semi, 18.0, if st.playing { "NOW PLAYING" } else { "PAUSED" }, tx, ty + 22.0, accent, Align::Left);
             }
-            let t = g.fit(F::Bold, 30.0, &sg.title, tw);
-            g.text(F::Bold, 30.0, &t, tx, ty + if xl { 24.0 } else { 68.0 }, 0xffffffff, align);
+            g.marquee(F::Bold, 30.0, &sg.title, tx, ty + if xl { 24.0 } else { 68.0 }, tw, 0xffffffff, align);
             let a = g.fit(F::Semi, 24.0, &sg.artist, tw);
             g.text(F::Semi, 24.0, &a, tx, ty + if xl { 58.0 } else { 102.0 }, 0xb3ffffff, align);
             if !xl && !sg.album.is_empty() && sg.album != sg.title {
@@ -2344,9 +2342,12 @@ fn main() {
         if Gfx::shot_pending() {
             dirty = true;
         }
-        if !(dirty || animating || toast_live || last_draw.elapsed() > Duration::from_millis(period)) {
+        // a scrolling title: about 30 frames a second
+        let marquee = Gfx::marquee_live() && last_draw.elapsed() > Duration::from_millis(33);
+        if !(dirty || animating || toast_live || marquee || last_draw.elapsed() > Duration::from_millis(period)) {
             continue;
         }
+        Gfx::marquee_reset();
         dirty = false;
         last_draw = Instant::now();
         if app.now {

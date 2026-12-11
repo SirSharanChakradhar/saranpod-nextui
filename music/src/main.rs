@@ -602,9 +602,12 @@ fn main() {
         if Gfx::shot_pending() {
             dirty = true;
         }
-        if !(dirty || animating || toast_live || last_draw.elapsed() > Duration::from_millis(period)) {
+        // a scrolling title: about 30 frames a second
+        let marquee = Gfx::marquee_live() && last_draw.elapsed() > Duration::from_millis(33);
+        if !(dirty || animating || toast_live || marquee || last_draw.elapsed() > Duration::from_millis(period)) {
             continue;
         }
+        Gfx::marquee_reset();
         dirty = false;
         last_draw = Instant::now();
         if app.now {

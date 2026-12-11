@@ -406,8 +406,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             g.vgradient(0.0, 0.0, wf, 110.0, 0x80000000, 0x00000000);
             wd::status(g, sys, 48.0, wf - 48.0);
             let x = 56.0;
-            let t = g.fit(F::Bold, 52.0, &sg.title, wf - 420.0);
-            g.text(F::Bold, 52.0, &t, x, hf - 236.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 52.0, &sg.title, x, hf - 236.0, wf - 420.0, 0xffffffff, Align::Left);
             let a = g.fit(F::Semi, 28.0, &format!("{} — {}", sg.artist, sg.album), wf - 420.0);
             g.text(F::Semi, 28.0, &a, x, hf - 192.0, 0xccffffff, Align::Left);
             controls(g, st, wf - 190.0, hf - 220.0, 1.0, true);
@@ -427,8 +426,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             art(g, np, cx0 + 32.0, cy0 + 32.0, asz, 22.0);
             let x = cx0 + 32.0 + asz + 44.0;
             let w = cx0 + cw - 44.0 - x;
-            let t = g.fit(F::Semi, 34.0, &sg.title, w - 60.0);
-            g.text(F::Semi, 34.0, &t, x, cy0 + 84.0, 0xffffffff, Align::Left);
+            g.marquee(F::Semi, 34.0, &sg.title, x, cy0 + 84.0, w - 60.0, 0xffffffff, Align::Left);
             let a = g.fit(F::Med, 29.0, &sg.artist, w - 60.0);
             g.text(F::Med, 29.0, &a, x, cy0 + 124.0, 0xb3ffffff, Align::Left);
             waveform(g, st, x + w - 46.0, cy0 + 72.0, 26.0, 0xccffffff);
@@ -452,8 +450,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             let al = g.fit(F::Med, 22.0, &sg.album, wf - x - 240.0);
             g.text(F::Med, 22.0, &al, x + 176.0, 184.0, 0x99ffffff, Align::Left);
             badge(g, np, x + 176.0 + 50.0, 222.0);
-            let t = g.fit(F::Bold, 64.0, &sg.title, wf - 2.0 * x);
-            g.text(F::Bold, 64.0, &t, x, 380.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 64.0, &sg.title, x, 380.0, wf - 2.0 * x, 0xffffffff, Align::Left);
             let a = g.fit(F::Semi, 36.0, &sg.artist, wf - 2.0 * x);
             g.text(F::Semi, 36.0, &a, x, 432.0, 0xb3ffffff, Align::Left);
             progress(g, st, x, 500.0, wf - 2.0 * x, 6.0);
@@ -476,8 +473,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             g.text(F::Semi, 19.0, &src, x, cy0 + 72.0, 0x8cffffff, Align::Left);
             airplay(g, x + w - 18.0, cy0 + 70.0, 36.0, 0xe6ffffff);
             hit_c(Act::Route, x + w - 18.0, cy0 + 70.0, 30.0);
-            let t = g.fit(F::Bold, 31.0, &sg.title, w - 10.0);
-            g.text(F::Bold, 31.0, &t, x, cy0 + 112.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 31.0, &sg.title, x, cy0 + 112.0, w - 10.0, 0xffffffff, Align::Left);
             let sub = if sg.album.is_empty() || sg.album == sg.title { sg.artist.clone() } else { format!("{} — {}", sg.artist, sg.album) };
             let a = g.fit(F::Med, 23.0, &sub, w);
             g.text(F::Med, 23.0, &a, x, cy0 + 146.0, 0xe6ffffff, Align::Left);
@@ -525,8 +521,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             let x = 466.0;
             let tag = String::new(); // quality is shown in the pill below
             let tag_w = if tag.is_empty() { 0.0 } else { g.fonts.width(F::Bold, 20.0, &tag) + 20.0 };
-            let t = g.fit(F::Bold, 48.0, &sg.title, wf - 50.0 - x - tag_w - 16.0);
-            let w = g.text(F::Bold, 48.0, &t, x, 226.0, 0xffffffff, Align::Left);
+            let w = g.marquee(F::Bold, 48.0, &sg.title, x, 226.0, wf - 50.0 - x - tag_w - 16.0, 0xffffffff, Align::Left);
             if tag_w > 0.0 {
                 let bx = x + w + 16.0;
                 g.pill(bx, 194.0, tag_w, 36.0, 7.0, 0xffcfe0f0);
@@ -572,8 +567,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             art(g, np, x, cy0 + 54.0, 150.0, 30.0);
             let tx = x + 186.0;
             let tw = cx0 + cw - 160.0 - tx;
-            let t = g.fit(F::Semi, 38.0, &sg.title, tw);
-            g.text(F::Semi, 38.0, &t, tx, cy0 + 120.0, 0xffffffff, Align::Left);
+            g.marquee(F::Semi, 38.0, &sg.title, tx, cy0 + 120.0, tw, 0xffffffff, Align::Left);
             let a = g.fit(F::Med, 33.0, &sg.artist, tw);
             g.text(F::Med, 33.0, &a, tx, cy0 + 166.0, 0x99ffffff, Align::Left);
             waveform(g, st, cx0 + cw - 124.0, cy0 + 112.0, 44.0, tint(np.art, np.accent));
@@ -659,8 +653,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             let lx = 236.0;
             let sz = 250.0;
             art(g, np, lx - sz / 2.0, 84.0, sz, 22.0);
-            let t = g.fit(F::Bold, 30.0, &sg.title, 2.0 * (lx - 48.0));
-            g.text(F::Bold, 30.0, &t, lx, 384.0, 0xffffffff, Align::Center);
+            g.marquee(F::Bold, 30.0, &sg.title, lx, 384.0, 2.0 * (lx - 48.0), 0xffffffff, Align::Center);
             let a = g.fit(F::Med, 22.0, &sg.artist, 2.0 * (lx - 48.0));
             g.text(F::Med, 22.0, &a, lx, 416.0, 0xb3ffffff, Align::Center);
             let (px, pw) = (48.0, 2.0 * lx - 96.0);
@@ -725,8 +718,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             if let Some(img) = np.art {
                 g.image(img, x + 32.0, y + 32.0, 64.0, 64.0, 32.0, 1.0);
             }
-            let a = g.fit(F::Bold, 25.0, &sg.title, pw - 110.0);
-            g.text(F::Bold, 25.0, &a, x + 110.0, y + 60.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 25.0, &sg.title, x + 110.0, y + 60.0, pw - 110.0, 0xffffffff, Align::Left);
             let al = g.fit(F::Med, 20.0, &sg.artist, pw - 110.0);
             g.text(F::Med, 20.0, &al, x + 110.0, y + 88.0, 0xccffffff, Align::Left);
             let (c1, c2, cy) = (x + s - 180.0, x + s - 74.0, y + 64.0);
@@ -770,8 +762,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             art(g, np, acx - size / 2.0, acy - size / 2.0, size, 30.0);
             let x = m + asz + 56.0;
             let w = wf - m - x;
-            let t = g.fit(F::Bold, 36.0, &sg.title, w - 50.0);
-            g.text(F::Bold, 36.0, &t, x, 236.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 36.0, &sg.title, x, 236.0, w - 50.0, 0xffffffff, Align::Left);
             g.heart(wf - m - 14.0, 224.0, 26.0, if sg.starred { np.accent } else { 0x4dffffff });
             hit_c(Act::Star, wf - m - 14.0, 224.0, 28.0);
             let a = g.fit(F::Semi, 27.0, &sg.artist, w);
@@ -802,8 +793,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             let asz = 290.0;
             art(g, np, wf / 2.0 - asz / 2.0, cy0 + 30.0, asz, 24.0);
             let (x, w) = (cx0 + 40.0, cw - 80.0);
-            let t = g.fit(F::Bold, 30.0, &sg.title, w - 90.0);
-            g.text(F::Bold, 30.0, &t, x, cy0 + 370.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 30.0, &sg.title, x, cy0 + 370.0, w - 90.0, 0xffffffff, Align::Left);
             g.heart(x + w - 62.0, cy0 + 360.0, 24.0, if sg.starred { np.accent } else { 0x66ffffff });
             hit_c(Act::Star, x + w - 62.0, cy0 + 360.0, 24.0);
             g.text(F::Bold, 22.0, "•••", x + w, cy0 + 364.0, 0x99ffffff, Align::Right);
@@ -834,8 +824,7 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             art(g, np, px0 + 30.0, py0 + 30.0, asz, 2.0);
             let x = px0 + asz + 66.0;
             let w = px0 + pw - 30.0 - x;
-            let t = g.fit(F::Bold, 34.0, &sg.title, w);
-            g.text(F::Bold, 34.0, &t, x, py0 + 74.0, 0xffffffff, Align::Left);
+            g.marquee(F::Bold, 34.0, &sg.title, x, py0 + 74.0, w, 0xffffffff, Align::Left);
             let a = g.fit(F::Bold, 24.0, &sg.artist, w);
             g.text(F::Bold, 24.0, &a, x, py0 + 112.0, 0xff8c8c8c, Align::Left);
             hit(Act::Star, x, py0 + 130.0, 190.0, 40.0);
@@ -1261,8 +1250,7 @@ impl NpUi {
             let playing = k == st.index;
             let n = if playing { "▶".to_string() } else { format!("{}", k + 1) };
             g.text(F::Semi, 20.0, &n, 90.0, y + 38.0, if playing { np.accent } else { 0x80ffffff }, Align::Center);
-            let t = g.fit(F::Semi, 25.0, &sg.title, 560.0);
-            g.text(F::Semi, 25.0, &t, 130.0, y + 39.0, 0xffffffff, Align::Left);
+            g.marquee(F::Semi, 25.0, &sg.title, 130.0, y + 39.0, 560.0, 0xffffffff, Align::Left);
             let a = g.fit(F::Med, 21.0, &sg.artist, 260.0);
             g.text(F::Med, 21.0, &a, W as f32 - 64.0, y + 39.0, 0x99ffffff, Align::Right);
         }
