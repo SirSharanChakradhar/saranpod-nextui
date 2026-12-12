@@ -480,6 +480,8 @@ fn on_accent(c: u32) -> u32 {
 }
 
 fn squircle(g: &mut Gfx, cx: f32, cy: f32, s: f32, colour: u32, glyph: &str) {
+    // Noir: no colour, a dark tile with a white symbol
+    let colour = if gfx::noir() { 0xff2c2c2e } else { colour };
     g.pill(cx - s / 2.0, cy - s / 2.0, s, s, s * 0.27, colour);
     g.glyph(glyph, cx, cy, s * 0.56, 0xffffffff);
 }
@@ -488,18 +490,28 @@ fn squircle(g: &mut Gfx, cx: f32, cy: f32, s: f32, colour: u32, glyph: &str) {
 fn switch(g: &mut Gfx, rx: f32, cy: f32, on: bool) {
     let (w, h) = (64.0, 34.0);
     let x = rx - w;
-    g.pill(x, cy - h / 2.0, w, h, h / 2.0, if on { GREEN } else { 0x47787880 });
+    let noir = gfx::noir();
+    // Noir: white track and a black knob when on; a dim track and a white knob when off
+    g.pill(x, cy - h / 2.0, w, h, h / 2.0, if on { if noir { 0xffffffff } else { GREEN } } else if noir { 0x33ffffff } else { 0x47787880 });
     let kx = if on { x + w - h / 2.0 } else { x + h / 2.0 };
     g.circle(kx, cy + 1.5, h / 2.0 - 2.0, 0x26000000);
-    g.circle(kx, cy, h / 2.0 - 3.0, 0xffffffff);
+    g.circle(kx, cy, h / 2.0 - 3.0, if on && noir { 0xff000000 } else { 0xffffffff });
 }
 
 fn slider(g: &mut Gfx, x0: f32, x1: f32, cy: f32, v: i32, lo: i32, hi: i32, accent: u32, on: bool) {
     let t = (v - lo) as f32 / (hi - lo).max(1) as f32;
-    g.pill(x0, cy - 4.0, x1 - x0, 8.0, 4.0, 0x33ffffff);
+    let noir = gfx::noir();
+    let th = if noir { 6.0 } else { 8.0 };
+    g.pill(x0, cy - th / 2.0, x1 - x0, th, th / 2.0, 0x33ffffff);
     let kx = x0 + (x1 - x0) * t;
     if kx - x0 > 1.0 {
-        g.pill(x0, cy - 4.0, kx - x0, 8.0, 4.0, accent);
+        g.pill(x0, cy - th / 2.0, kx - x0, th, th / 2.0, if noir { 0xffffffff } else { accent });
+    }
+    if noir {
+        // a wide white pill for the thumb, like the desktop's sliders
+        g.pill(kx - 22.0, cy - 13.0 + 1.5, 44.0, 26.0, 13.0, 0x33000000);
+        g.pill(kx - 22.0, cy - 13.0, 44.0, 26.0, 13.0, 0xffffffff);
+        return;
     }
     g.circle(kx, cy + 1.5, 15.0, 0x33000000);
     g.circle(kx, cy, 14.0, 0xffffffff);
@@ -543,10 +555,11 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
     for (i, (name, glyph, colour)) in CATS.iter().enumerate() {
         let y = sy + 74.0 + i as f32 * rh;
         if i == cat {
-            g.pill(sx + 10.0, y + 3.0, sw - 20.0, rh - 6.0, 14.0, if right { 0x26ffffff } else { accent });
+            let sel = if right { 0x26ffffff } else if gfx::noir() { 0xffffffff } else { accent };
+            g.pill(sx + 10.0, y + 3.0, sw - 20.0, rh - 6.0, 14.0, sel);
         }
         squircle(g, sx + 42.0, y + rh / 2.0, 36.0, *colour, glyph);
-        let fg = if i == cat && !right { on_accent(accent) } else { 0xffffffff };
+        let fg = if i == cat && !right { if gfx::noir() { 0xff000000 } else { on_accent(accent) } } else { 0xffffffff };
         g.text(F::Semi, 25.0, name, sx + 76.0, y + rh / 2.0 + 9.0, fg, Align::Left);
     }
 
