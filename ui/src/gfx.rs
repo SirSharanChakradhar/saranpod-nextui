@@ -265,6 +265,13 @@ impl Gfx {
         }
     }
 
+    /// A circle outline.
+    pub fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, argb: u32) {
+        if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+            self.px.stroke_path(&p, &paint(argb), &Stroke { width, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
         for i in 1..=3 {
             let i = i as f32;

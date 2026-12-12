@@ -1803,10 +1803,29 @@ fn widget_targets(clocks: bool) -> Vec<(usize, Rect4)> {
 
 fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     // frosted: blur whatever is behind, like iOS
-    let behind = gfx::backdrop(&g.px);
-    g.blit(&behind);
-    g.rect(0.0, 0.0, W as f32, H as f32, 0x33000000);
-    let blue = 0xff0a84ff;
+    let noir = gfx::noir();
+    if noir {
+        // Noir: the screen behind fades nearly to black
+        g.rect(0.0, 0.0, W as f32, H as f32, 0xfa000000);
+    } else {
+        let behind = gfx::backdrop(&g.px);
+        g.blit(&behind);
+        g.rect(0.0, 0.0, W as f32, H as f32, 0x33000000);
+    }
+    let blue = if noir { 0xffffffff } else { 0xff0a84ff };
+    // a round switch: Noir draws on as solid white (dark icon), off as dark with a rim
+    let switch = |g: &mut Gfx, cx: f32, cy: f32, r: f32, on: bool, off_fill: u32| -> u32 {
+        if noir {
+            g.circle(cx, cy, r, if on { 0xffffffff } else { 0x1fffffff });
+            if !on {
+                g.ring(cx, cy, r - 0.75, 1.5, 0x33ffffff);
+            }
+            if on { 0xff000000 } else { 0xffffffff }
+        } else {
+            g.circle(cx, cy, r, if on { 0xff0a84ff } else { off_fill });
+            0xffffffff
+        }
+    };
     let items = cc_items();
     let x0 = items[0].1;
     let x1 = items[3].1 + items[3].3;
@@ -1835,7 +1854,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
             "bright" | "vol" => {
                 // tall iOS slider, fills from the bottom
                 let v = if id == "vol" { app.sys.volume() as f32 / 20.0 } else { app.sys.brightness() as f32 / 10.0 };
-                g.pill(x, y, w, h, r, 0x40ffffff);
+                g.pill(x, y, w, h, r, if noir { 0x1fffffff } else { 0x40ffffff });
                 if let Some(p) = gfx::rrect(x, y, w, h, r) {
                     let mut mask = tiny_skia::Mask::new(W, H).unwrap();
                     mask.fill_path(&p, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
@@ -1844,7 +1863,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
                         g.px.fill_rect(rc, &gfx::paint(0xf2ffffff), tiny_skia::Transform::identity(), Some(&mask));
                     }
                 }
-                let ic = if id == "vol" { ("speaker", blue) } else { ("sun", 0xffffb800) };
+                let ic = if noir { (if id == "vol" { "speaker" } else { "sun" }, 0xff000000) } else if id == "vol" { ("speaker", blue) } else { ("sun", 0xffffb800) };
                 g.glyph(ic.0, x + w / 2.0, y + h - 52.0, 40.0, if v > 0.2 { ic.1 } else { 0xffffffff });
                 if on {
                     g.text(F::Bold, 22.0, &format!("{}%", (v * 100.0).round()), x + w / 2.0, y + 40.0, if v > 0.85 { 0xff1c1c1e } else { 0xffffffff }, Align::Center);
@@ -1854,10 +1873,10 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
                 g.glass(x, y, w, h, r);
                 let c1 = (x + w * 0.29, y + h * 0.33);
                 let c2 = (x + w * 0.71, y + h * 0.33);
-                g.circle(c1.0, c1.1, 50.0, if wifi { blue } else { 0x40ffffff });
-                g.glyph("wifi", c1.0, c1.1 - 4.0, 46.0, 0xffffffff);
-                g.circle(c2.0, c2.1, 50.0, if st.bt_on { blue } else { 0x40ffffff });
-                g.glyph("bluetooth", c2.0, c2.1, 44.0, 0xffffffff);
+                let fg = switch(g, c1.0, c1.1, 50.0, wifi, 0x40ffffff);
+                g.glyph("wifi", c1.0, c1.1 - 4.0, 46.0, fg);
+                let fg = switch(g, c2.0, c2.1, 50.0, st.bt_on, 0x40ffffff);
+                g.glyph("bluetooth", c2.0, c2.1, 44.0, fg);
                 let sw = g.fit(F::Semi, 21.0, if wifi { &ssid } else { "Wi-Fi Off" }, w * 0.44);
                 g.text(F::Semi, 21.0, "Wi-Fi", c1.0, y + h * 0.7, 0xffffffff, Align::Center);
                 g.text(F::Med, 17.0, &sw, c1.0, y + h * 0.7 + 26.0, 0xb3ffffff, Align::Center);
@@ -1895,14 +1914,18 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
             "audio" => {
                 g.glass(x, y, w, h, r);
                 g.circle(x + h / 2.0, y + h / 2.0, 42.0, 0xf2ffffff);
-                g.glyph(rk, x + h / 2.0, y + h / 2.0, 40.0, if rk == "speaker" { 0xff1c1c1e } else { 0xffff375f });
+                g.glyph(rk, x + h / 2.0, y + h / 2.0, 40.0, if rk == "speaker" || noir { 0xff1c1c1e } else { 0xffff375f });
                 let n = g.fit(F::Semi, 22.0, &rn, w - h - 20.0);
                 g.text(F::Semi, 22.0, &n, x + h + 6.0, y + h / 2.0 - 2.0, 0xffffffff, Align::Left);
                 g.text(F::Med, 17.0, "Audio output", x + h + 6.0, y + h / 2.0 + 24.0, 0xb3ffffff, Align::Left);
             }
             _ => {
                 let confirm = app.cc_confirm.map(|(i, t)| i == sel && t.elapsed().as_secs() < 3).unwrap_or(false) && on;
-                g.circle(x + w / 2.0, y + h / 2.0, w / 2.0, if confirm { 0xffff453a } else { 0x40ffffff });
+                if confirm || !noir {
+                    g.circle(x + w / 2.0, y + h / 2.0, w / 2.0, if confirm { 0xffff453a } else { 0x40ffffff });
+                } else {
+                    switch(g, x + w / 2.0, y + h / 2.0, w / 2.0, false, 0);
+                }
                 let gl = match id {
                     "restart" => "restart",
                     "power" => "power",
