@@ -801,7 +801,16 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
             if on {
                 g.pill(px + 6.0, ry + 5.0, pw - 12.0, rh - 10.0, 16.0, 0x29ffffff);
             }
-            g.text(F::Med, 25.0, &r.label, px + 22.0, cy + 9.0, 0xffffffff, Align::Left);
+            // Bluetooth devices show their chosen icon before the name
+            let icon = r.key.strip_prefix("log:bticon:").or_else(|| r.key.strip_prefix("bt:")).map(saranpod_ui::sys::bt_icon);
+            let lx0 = match icon {
+                Some(ic) => {
+                    g.glyph(ic, px + 40.0, cy, 28.0, 0xffffffff);
+                    px + 66.0
+                }
+                None => px + 22.0,
+            };
+            g.text(F::Med, 25.0, &r.label, lx0, cy + 9.0, 0xffffffff, Align::Left);
             let rx = px + pw - 22.0;
             match &r.ctl {
                 Ctl::Toggle(v) => switch(g, rx, cy, *v),
@@ -815,6 +824,12 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
                 }
                 Ctl::Popup(i, opts, dots) => {
                     let lx = popup_button(g, rx, cy, opts.get(*i).copied().unwrap_or(""), dots.get(*i).copied(), on, accent);
+                    if r.key.starts_with("log:bticon:") {
+                        // the icon on the button too
+                        if let Some(ic) = saranpod_ui::sys::BT_ICONS.get(*i) {
+                            g.glyph(ic.0, lx - 24.0, cy, 26.0, 0xffffffff);
+                        }
+                    }
                     if on && popup.is_some() {
                         popup_at = Some((lx, rx, cy, *i, opts.clone(), dots.clone(), r.key));
                     }
@@ -839,7 +854,8 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
         let n = opts.len();
         let vis = n.min(9);
         let first = sel.saturating_sub(vis / 2).min(n - vis);
-        let dw = if dots.is_empty() { 0.0 } else { 30.0 };
+        let icons = key.starts_with("log:bticon:");
+        let dw = if icons { 46.0 } else if dots.is_empty() { 0.0 } else { 30.0 };
         let w = opts.iter().map(|o| g.fonts.width(F::Med, 24.0, o)).fold(0.0f32, f32::max) + 90.0 + dw;
         let w = w.max(rx - lx);
         let h = vis as f32 * ih + 12.0;
@@ -870,6 +886,11 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
             }
             if let Some(&c) = dots.get(i) {
                 g.circle(x + 64.0, iy + ih / 2.0, 10.0, c);
+            }
+            if icons {
+                if let Some(ic) = saranpod_ui::sys::BT_ICONS.get(i) {
+                    g.glyph(ic.0, x + 66.0, iy + ih / 2.0, 26.0, fg);
+                }
             }
             g.text(F::Med, 24.0, opts[i], x + 52.0 + dw, iy + ih / 2.0 + 8.0, fg, Align::Left);
         }
