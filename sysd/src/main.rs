@@ -409,7 +409,7 @@ fn daemon() {
             inputs.remove(i);
             pfds.remove(i);
         }
-        for (i, (_, f)) in inputs.iter().enumerate() {
+        for (i, (path, f)) in inputs.iter().enumerate() {
             if pfds[i].revents == 0 {
                 continue;
             }
@@ -435,6 +435,14 @@ fn daemon() {
                         } else if held.map(|h| h.0) == Some(dir) {
                             held = None;
                         }
+                    }
+                    // a button nobody handles yet: note it, so the Brick's extra buttons can be mapped
+                    (EV_KEY, code) if ev.value == 1 && code != BTN_MENU && code != BTN_SELECT => {
+                        let _ = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open("/tmp/saranpod-keys.log")
+                            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{} key {code}\n", path.display()).as_bytes()));
                     }
                     _ => {}
                 }
