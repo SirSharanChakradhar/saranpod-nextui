@@ -72,7 +72,8 @@ impl Cfg {
 // ---------------------------------------------------------------- widgets
 
 /// (key, name) of every widget; the Widgets page shows them all.
-const WIDGETS: [(&str, &str); 14] = [
+const WIDGETS: [(&str, &str); 15] = [
+    ("status", "Status"),
     ("clock", "Clock"),
     ("world", "World Clock"),
     ("calendar", "Calendar"),
@@ -1724,6 +1725,32 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
             }
             let (wd_, d, mo) = saranpod_ui::date();
             g.text(F::Med, 21.0, &format!("{} {} {}", &DAYS[wd_ as usize % 7][..3], d, &MONTHS[mo as usize % 12][..3]), cx, y + h - 22.0, 0x99ffffff, Align::Center);
+        }
+        "status" => {
+            // everything at a glance: a row each for battery, Wi-Fi, sound and storage
+            let (pct, chg) = app.sys.battery();
+            let (kind, name) = app.sys.audio_out();
+            let wifi = app.sys.wifi();
+            let free = if st.sd_total > 0.0 { format!("{} GB free", gb(st.sd_free)) } else { "No SD card".into() };
+            let rows: [(&str, String, String, u32); 4] = [
+                ("bolt", "Battery".into(), if chg { format!("{pct}% · charging") } else { format!("{pct}%") }, if pct <= 20 && !chg { 0xffff3b30 } else { c(0xff34c759) }),
+                ("wifi", "Wi-Fi".into(), if wifi { if st.ip.is_empty() { "Connected".into() } else { st.ip.clone() } } else { "Off".into() }, if wifi { c(0xff0a84ff) } else { 0x33ffffff }),
+                (if kind == "bluetooth" { "bluetooth" } else if kind == "headphones" { "headphones" } else { "speaker" }, "Sound".into(), name.clone(), c(0xff5e5ce6)),
+                ("server", "Storage".into(), free, c(0xffff9f0a)),
+            ];
+            let n = if h < 260.0 { 2 } else { 4 };
+            let rh = (h - 28.0) / n as f32;
+            for (i, (icon, label, val, col)) in rows.iter().take(n).enumerate() {
+                let ry = y + 14.0 + rh * i as f32;
+                let r = (rh * 0.3).min(22.0);
+                let icx = x + 24.0 + r;
+                g.circle(icx, ry + rh / 2.0, r, *col);
+                g.glyph(icon, icx, ry + rh / 2.0, r * 1.1, if noir && *col != 0x33ffffff { 0xff000000 } else { 0xffffffff });
+                let tx = icx + r + 16.0;
+                g.text(F::Med, 18.0, label, tx, ry + rh / 2.0 - 4.0, 0x99ffffff, Align::Left);
+                let v = g.fit(F::Semi, 21.0, val, x + w - 20.0 - tx);
+                g.text(F::Semi, 21.0, &v, tx, ry + rh / 2.0 + 20.0, 0xffffffff, Align::Left);
+            }
         }
         "storage" => {
             g.text(F::Semi, 22.0, "Storage", x + 24.0, y + 40.0, 0xffffffff, Align::Left);
