@@ -149,11 +149,24 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
             let key = accent_choice().unwrap_or_else(|| if app.cfg.follow_theme { "theme".into() } else { "red".into() });
             let ai = ACCENTS.iter().position(|a| a.0 == key).unwrap_or(0);
             let dots = ACCENTS.iter().map(|a| if a.2 == 0 { app.theme.nextui_accent.unwrap_or(gfx::RED) } else { a.2 }).collect();
-            vec![
+            let steps = gfx::shape_steps();
+            let srow = |i: usize| {
+                let (k, label, lo, hi, _) = gfx::SHAPE_KEYS[i];
+                row(k, label, Ctl::Slider(steps[i], lo, hi))
+            };
+            let mut groups = vec![
                 Group {
                     title: "Look",
                     rows: vec![row("look", "Style", Ctl::Popup(gfx::LOOKS.iter().position(|l| l.0 == gfx::look()).unwrap_or(0), gfx::LOOKS.iter().map(|l| l.1).collect(), vec![]))],
                 },
+                Group { title: "Shape · every style", rows: vec![srow(0), srow(1)] },
+            ];
+            if gfx::liquid() {
+                let mut rows: Vec<SRow> = (2..gfx::SHAPE_KEYS.len()).map(srow).collect();
+                rows.push(row("shapereset", "Reset to the desktop's glass", Ctl::Button(String::new())));
+                groups.push(Group { title: "Liquid glass", rows });
+            }
+            groups.extend(vec![
                 Group { title: "Text", rows: vec![row("font", "Font", Ctl::Popup(fi, gfx::FONT_FAMILIES.iter().map(|f| f.1).collect(), vec![]))] },
                 Group {
                     title: "Colour",
@@ -162,7 +175,8 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                         row("wallpaper", "Theme wallpaper", Ctl::Toggle(app.cfg.wallpaper)),
                     ],
                 },
-            ]
+            ]);
+            groups
         }
         "Home Screen" => {
             let hidden = crate::hidden_apps();
@@ -329,6 +343,7 @@ fn slide(app: &mut App, key: &str, d: i32) {
         "exposure" => {
             saranpod_hw::update(|s| s.exposure = (s.exposure + d).clamp(-4, 5));
         }
+        k if gfx::SHAPE_KEYS.iter().any(|s| s.0 == k) => gfx::shape_step(k, d),
         _ => {}
     }
 }
@@ -471,6 +486,10 @@ pub fn button(app: &mut App, b: u8) {
                 } else {
                     ui.confirm = Some((key.to_string(), std::time::Instant::now()));
                 }
+            }
+            Some((k, false, None)) if k == "shapereset" => {
+                gfx::shape_reset();
+                app.toast("Shape and glass are back to the desktop's settings");
             }
             Some((k, false, None)) if k.starts_with("log:hid:") => {
                 let launch = &k["log:hid:".len()..];
@@ -724,9 +743,12 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
             match &r.ctl {
                 Ctl::Toggle(v) => switch(g, rx, cy, *v),
                 Ctl::Slider(v, lo, hi) => {
-                    let label = format!("{v}");
+                    // shape and glass sliders show their real value (120 px, 35%); others the step
+                    let shape = gfx::SHAPE_KEYS.iter().any(|k| k.0 == r.key);
+                    let label = if shape { gfx::shape_label(r.key, *v) } else { format!("{v}") };
                     g.text(F::Semi, 22.0, &label, rx, cy + 8.0, 0x99ffffff, Align::Right);
-                    slider(g, rx - 330.0, rx - 56.0, cy, *v, *lo, *hi, accent, on);
+                    let (sx0, sx1) = if shape { (rx - 270.0, rx - 96.0) } else { (rx - 330.0, rx - 56.0) };
+                    slider(g, sx0, sx1, cy, *v, *lo, *hi, accent, on);
                 }
                 Ctl::Popup(i, opts, dots) => {
                     let lx = popup_button(g, rx, cy, opts.get(*i).copied().unwrap_or(""), dots.get(*i).copied(), on, accent);

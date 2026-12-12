@@ -20,6 +20,11 @@ pub fn paint(argb: u32) -> Paint<'static> {
 
 pub fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let n = shape().smooth;
+    // circles and capsules (r is half the short side) stay truly round
+    if n > 2.05 && r > 1.0 && r < w.min(h) / 2.0 - 0.001 {
+        return squircle_path(x, y, w, h, r, n);
+    }
     let mut pb = PathBuilder::new();
     // circular-ish corners via cubic beziers (k = 0.5523)
     let k = r * 0.5523;
@@ -34,6 +39,173 @@ pub fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
+}
+
+/// A rounded rectangle whose corners are superellipses (|x|^n + |y|^n = r^n), like the
+/// desktop's liquid-glass widgets: n = 2 is a circle, higher is smoother and squarer.
+fn squircle_path(x: f32, y: f32, w: f32, h: f32, r: f32, n: f32) -> Option<Path> {
+    const STEPS: usize = 12;
+    let e = 2.0 / n;
+    // one corner's points, from the end of the top edge round to the start of the side
+    let pts: Vec<(f32, f32)> = (0..=STEPS)
+        .map(|i| {
+            let t = i as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2;
+            (t.cos().max(0.0).powf(e), t.sin().max(0.0).powf(e))
+        })
+        .collect();
+    let mut pb = PathBuilder::new();
+    // corner centres: top-right, bottom-right, bottom-left, top-left; (sx, sy) flip the corner
+    let corners = [(x + w - r, y + r, 1.0, -1.0), (x + w - r, y + h - r, 1.0, 1.0), (x + r, y + h - r, -1.0, 1.0), (x + r, y + r, -1.0, -1.0)];
+    let mut first = true;
+    for (k, &(cx, cy, sx, sy)) in corners.iter().enumerate() {
+        // walk each corner clockwise: top-right goes from the top (sin=1) to the side (cos=1)
+        let it: Box<dyn Iterator<Item = &(f32, f32)>> = if k % 2 == 0 { Box::new(pts.iter().rev()) } else { Box::new(pts.iter()) };
+        for &(c, s_) in it {
+            let px = cx + sx * c * r;
+            let py = cy + sy * s_ * r;
+            if first {
+                pb.move_to(px, py);
+                first = false;
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
+// ---------------------------------------------------------------- shape and liquid glass
+
+/// Settings > Appearance > Shape (every look) and Liquid glass (the Liquid look). Each is
+/// stored as a slider step; `Shape` holds them turned into real units.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub radius: f32,    // corner radius of cards, px
+    pub smooth: f32,    // superellipse exponent: 2 = circular corners
+    pub tint: f32,      // 0..1 darkening of the glass
+    pub edge: f32,      // width of the bending band at the rim, px
+    pub bend: f32,      // refraction strength (the desktop's refract-scale)
+    pub fringe: f32,    // colour fringing 0..1
+    pub shine: f32,     // edge highlight 0..1
+    pub blur: i32,      // blur of what is behind, px
+}
+
+/// (key, label, min, max, default step). Defaults are the desktop widgets' own settings.
+pub const SHAPE_KEYS: [(&str, &str, i32, i32, i32); 8] = [
+    ("radius", "Corners", 0, 20, 12),
+    ("smooth", "Smoothness", 4, 20, 15),
+    ("tint", "Tint", 0, 20, 0),
+    ("edge", "Edge", 0, 20, 7),
+    ("bend", "Refraction", 0, 20, 20),
+    ("fringe", "Colour fringe", 0, 20, 20),
+    ("shine", "Highlight", 0, 20, 20),
+    ("blur", "Blur", 0, 10, 0),
+];
+
+static SHAPE_STEPS: std::sync::Mutex<Option<[i32; 8]>> = std::sync::Mutex::new(None);
+
+fn shape_file() -> String {
+    font_choice_file().replace("/font", "/shape")
+}
+
+/// The stored step of each SHAPE_KEYS entry.
+pub fn shape_steps() -> [i32; 8] {
+    let mut g = SHAPE_STEPS.lock().unwrap();
+    *g.get_or_insert_with(|| {
+        let txt = std::fs::read_to_string(shape_file()).unwrap_or_default();
+        let mut v = SHAPE_KEYS.map(|k| k.4);
+        for l in txt.lines() {
+            if let Some((k, val)) = l.split_once('=') {
+                if let (Some(i), Ok(n)) = (SHAPE_KEYS.iter().position(|s| s.0 == k.trim()), val.trim().parse::<i32>()) {
+                    v[i] = n.clamp(SHAPE_KEYS[i].2, SHAPE_KEYS[i].3);
+                }
+            }
+        }
+        v
+    })
+}
+
+/// Move one setting by `d` steps and save.
+pub fn shape_step(key: &str, d: i32) {
+    let Some(i) = SHAPE_KEYS.iter().position(|s| s.0 == key) else { return };
+    let mut v = shape_steps();
+    v[i] = (v[i] + d).clamp(SHAPE_KEYS[i].2, SHAPE_KEYS[i].3);
+    *SHAPE_STEPS.lock().unwrap() = Some(v);
+    let txt: String = SHAPE_KEYS.iter().zip(v.iter()).map(|(k, n)| format!("{}={n}\n", k.0)).collect();
+    let _ = std::fs::write(shape_file(), txt);
+}
+
+/// Put every shape and glass setting back to the desktop's values.
+pub fn shape_reset() {
+    *SHAPE_STEPS.lock().unwrap() = Some(SHAPE_KEYS.map(|k| k.4));
+    let _ = std::fs::remove_file(shape_file());
+}
+
+/// How a step is shown in Settings.
+pub fn shape_label(key: &str, step: i32) -> String {
+    match key {
+        "radius" => format!("{} px", step * 10),
+        "smooth" => format!("{:.1}", step as f32 / 2.0),
+        "edge" => format!("{} px", step * 2),
+        "blur" if step == 0 => "Off".into(),
+        "blur" => format!("{step} px"),
+        "bend" => format!("{}%", step * 15),
+        _ => format!("{}%", step * 5),
+    }
+}
+
+pub fn shape() -> Shape {
+    let v = shape_steps();
+    Shape {
+        radius: v[0] as f32 * 10.0,
+        smooth: v[1] as f32 / 2.0,
+        tint: v[2] as f32 * 0.05,
+        edge: v[3] as f32 * 2.0,
+        bend: v[4] as f32 * 15.0,
+        fringe: v[5] as f32 * 0.05,
+        shine: v[6] as f32 * 0.05,
+        blur: v[7],
+    }
+}
+
+/// The corner radius a card gets: the Shape setting, unless the card is meant to be round
+/// (a circle or a capsule keeps its own).
+pub fn card_radius(w: f32, h: f32, r: f32) -> f32 {
+    let half = w.min(h) / 2.0;
+    // a card is never made a capsule by a big radius: it keeps a squircle's corners
+    if r >= half - 1.0 { half } else { shape().radius.min(half * 0.98) }
+}
+
+/// The desktop glass shader's squircle: (signed distance, outward normal) of point (px, py)
+/// from the centre of a w x h shape.
+fn sq_sdf(px: f32, py: f32, bx: f32, by: f32, r: f32, n: f32) -> (f32, f32, f32) {
+    let qx = px.abs() - bx + r;
+    let qy = py.abs() - by + r;
+    let (d, mut nx, mut ny);
+    if qx <= 0.0 && qy <= 0.0 {
+        d = qx.max(qy) - r;
+        if qx >= qy { nx = 1.0; ny = 0.0 } else { nx = 0.0; ny = 1.0 }
+    } else if qx <= 0.0 {
+        d = qy - r;
+        nx = 0.0;
+        ny = 1.0;
+    } else if qy <= 0.0 {
+        d = qx - r;
+        nx = 1.0;
+        ny = 0.0;
+    } else {
+        let arc = (qx.powf(n) + qy.powf(n)).powf(1.0 / n);
+        let gx = (qx / arc).powf(n - 1.0);
+        let gy = (qy / arc).powf(n - 1.0);
+        let gl = (gx * gx + gy * gy).sqrt().max(1e-3);
+        d = (arc - r) / gl;
+        nx = gx / gl;
+        ny = gy / gl;
+    }
+    if px < 0.0 { nx = -nx }
+    if py < 0.0 { ny = -ny }
+    (d, nx, ny)
 }
 
 pub struct Fonts {
@@ -125,8 +297,11 @@ pub fn set_font_choice(key: &str) {
 
 /// Saran's looks: "glass" (frosted, colourful) or "noir" (black and white: near-black
 /// cards with a thin bright rim, like light catching the edge).
-pub const LOOKS: [(&str, &str); 2] = [("glass", "Glass"), ("noir", "Noir")];
+pub const LOOKS: [(&str, &str); 3] = [("glass", "Glass"), ("noir", "Noir"), ("liquid", "Liquid")];
 static NOIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Liquid: clear glass over the wallpaper that bends it at the rim (a port of the desktop's
+/// liquid-glass widgets).
+static LIQUID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NOIR_READ: std::sync::Once = std::sync::Once::new();
 
 fn look_file() -> String {
@@ -135,14 +310,20 @@ fn look_file() -> String {
 
 /// The chosen look's key.
 pub fn look() -> &'static str {
-    if noir() { "noir" } else { "glass" }
+    if noir() { "noir" } else if liquid() { "liquid" } else { "glass" }
+}
+
+pub fn liquid() -> bool {
+    noir();
+    LIQUID.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Noir is on (read from disk once, then kept in memory).
 pub fn noir() -> bool {
     NOIR_READ.call_once(|| {
-        let on = std::fs::read_to_string(look_file()).map(|s| s.trim() == "noir").unwrap_or(false);
-        NOIR.store(on, std::sync::atomic::Ordering::Relaxed);
+        let l = std::fs::read_to_string(look_file()).unwrap_or_default();
+        NOIR.store(l.trim() == "noir", std::sync::atomic::Ordering::Relaxed);
+        LIQUID.store(l.trim() == "liquid", std::sync::atomic::Ordering::Relaxed);
     });
     NOIR.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -189,6 +370,7 @@ pub fn set_look(key: &str) {
     noir();
     let _ = std::fs::write(look_file(), key);
     NOIR.store(key == "noir", std::sync::atomic::Ordering::Relaxed);
+    LIQUID.store(key == "liquid", std::sync::atomic::Ordering::Relaxed);
 }
 
 impl Fonts {
@@ -324,8 +506,12 @@ impl Gfx {
 
     /// iOS 27 "Liquid Glass" panel over an already blurred backdrop.
     pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let r = card_radius(w, h, r);
         if noir() {
             return self.noir_card(x, y, w, h, r);
+        }
+        if liquid() {
+            return self.liquid(x, y, w, h, r);
         }
         self.shadow(x, y, w, h, r, 1.0);
         let Some(path) = rrect(x, y, w, h, r) else { return };
@@ -364,6 +550,7 @@ impl Gfx {
     /// A Noir card: near-black, a faint lift at the top, and a thin rim that is bright at
     /// the top-left and fades around the card.
     pub fn noir_card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let r = card_radius(w, h, r);
         let Some(path) = rrect(x, y, w, h, r) else { return };
         self.px.fill_path(&path, &paint(0xeb070708), FillRule::Winding, Transform::identity(), None);
         if let Some(sh) = LinearGradient::new(
@@ -397,6 +584,115 @@ impl Gfx {
             p.shader = rim;
             p.anti_alias = true;
             self.px.stroke_path(&rp, &p, &Stroke { width: 1.5, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// A Liquid card: what is already drawn behind it, seen through clear glass that bends
+    /// it at the rim (Snell's law across a dome-shaped edge band), splits the colours a
+    /// little there, and catches the light on its edge and at two opposite corners. The
+    /// same maths as the desktop's liquidglass shader, done on the CPU.
+    pub fn liquid(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let sh = shape();
+        self.shadow(x, y, w, h, r, 0.6);
+        let (x0, y0) = (x.floor().max(0.0) as i32, y.floor().max(0.0) as i32);
+        let (x1, y1) = (((x + w).ceil() as i32).min(W as i32), ((y + h).ceil() as i32).min(H as i32));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        // what is behind the card, copied (and blurred, if asked) so the card reads it
+        let mut src = Pixmap::new(rw as u32, rh as u32).unwrap();
+        {
+            let sw = W as usize;
+            let s = self.px.data();
+            let d = src.data_mut();
+            for row in 0..rh {
+                let a = ((y0 as usize + row) * sw + x0 as usize) * 4;
+                d[row * rw * 4..(row + 1) * rw * 4].copy_from_slice(&s[a..a + rw * 4]);
+            }
+        }
+        if sh.blur > 0 {
+            blur(&mut src, sh.blur);
+        }
+        let sd = src.data();
+        let sample = |sx: f32, sy: f32, ch: usize| -> f32 {
+            let ix = (sx.round() as i32).clamp(0, rw as i32 - 1) as usize;
+            let iy = (sy.round() as i32).clamp(0, rh as i32 - 1) as usize;
+            sd[(iy * rw + ix) * 4 + ch] as f32
+        };
+        let (bx, by) = (w / 2.0, h / 2.0);
+        let (cx, cy) = (x + bx, y + by);
+        let r = r.min(bx).min(by);
+        let n = if r >= bx.min(by) - 0.001 { 2.0 } else { sh.smooth.max(2.0) };
+        let ior = 4.0f32; // the desktop's refraction index
+        let band = sh.edge.max(3.5);
+        // light from the top-left; its echo at the bottom-right
+        let (lx, ly) = (-bx * 1.2, -by * 1.2);
+        let taper = w.max(h) * 0.7;
+        let (ldx, ldy) = (-0.45f32 / 1.0062, -0.90f32 / 1.0062);
+        let out = self.px.data_mut();
+        for row in 0..rh {
+            let py = (y0 as usize + row) as f32 + 0.5 - cy;
+            for colm in 0..rw {
+                let px = (x0 as usize + colm) as f32 + 0.5 - cx;
+                // cheap test first: deep inside with nothing to do
+                let qx = px.abs() - bx + r;
+                let qy = py.abs() - by + r;
+                if qx <= 0.0 && qy <= 0.0 && -(qx.max(qy) - r) > band && sh.tint <= 0.0 && sh.blur == 0 {
+                    continue;
+                }
+                let (d, nx, ny) = sq_sdf(px, py, bx, by, r, n);
+                if d > 1.5 {
+                    continue;
+                }
+                let depth = -d;
+                let (lu, lv) = (colm as f32, row as f32);
+                let mut c = [0f32; 3];
+                if sh.edge <= 0.0 || depth >= sh.edge {
+                    for (k, v) in c.iter_mut().enumerate() {
+                        *v = sample(lu, lv, k);
+                    }
+                } else {
+                    let t = (depth / sh.edge).clamp(0.0, 1.0);
+                    let sin_i = (1.0 - t) * (1.0 - t);
+                    let ti = sin_i.clamp(0.0, 1.0).asin();
+                    let tt = (sin_i / ior).clamp(0.0, 1.0).asin();
+                    let mag = (ti - tt).tan();
+                    // displacement in px (the shader's uv offset scale/size, times the size)
+                    let (dx, dy) = (-nx * mag * sh.bend, -ny * mag * sh.bend);
+                    let chroma = sh.fringe * sh.edge * 0.35 * (1.0 - t);
+                    let (chx, chy) = (-nx * chroma, -ny * chroma);
+                    c[0] = sample(lu + dx + chx, lv + dy + chy, 0);
+                    c[1] = sample(lu + dx, lv + dy, 1);
+                    c[2] = sample(lu + dx - chx, lv + dy - chy, 2);
+                }
+                // tint: towards black
+                for v in c.iter_mut() {
+                    *v *= 1.0 - sh.tint;
+                }
+                if sh.shine > 0.0 {
+                    // the lip: a thin highlight right on the edge, brighter facing the light
+                    let lip = 1.0 - smooth(0.0, 3.0, depth.max(0.0));
+                    let facing = 0.35 + 0.65 * ((nx * ldx + ny * ldy) * 0.5 + 0.5).clamp(0.0, 1.0);
+                    let mut add = lip * facing * sh.shine * 0.10;
+                    // corner glints: a stroke that widens near the light and its echo
+                    let p_att = (-((px - lx).powi(2) + (py - ly).powi(2)).sqrt() / taper).exp();
+                    let s_att = (-((px + lx).powi(2) + (py + ly).powi(2)).sqrt() / taper).exp() * 0.65;
+                    let tpx = p_att.max(s_att) * 3.0;
+                    let stroke = 1.0 - smooth(tpx - 2.0, tpx, depth);
+                    add += stroke * sh.shine * 0.55;
+                    c[0] += 255.0 * add;
+                    c[1] += 255.0 * add * 0.98;
+                    c[2] += 255.0 * add * 0.94;
+                }
+                // ~1 px soft silhouette over what is there
+                let mask = 1.0 - smooth(-0.5, 0.5, d);
+                let o = (((y0 as usize + row) * W as usize) + x0 as usize + colm) * 4;
+                for k in 0..3 {
+                    let v = c[k].min(255.0) * mask + out[o + k] as f32 * (1.0 - mask);
+                    out[o + k] = v as u8;
+                }
+            }
         }
     }
 
@@ -1261,6 +1557,11 @@ impl Gfx {
 }
 
 /// Fast box blur on a small pixmap (3 passes ≈ gaussian), used for backdrops.
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub fn blur(img: &mut Pixmap, r: i32) {
     let (w, h) = (img.width() as i32, img.height() as i32);
     let mut tmp = img.data().to_vec();
