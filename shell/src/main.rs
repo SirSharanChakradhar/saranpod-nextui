@@ -908,7 +908,7 @@ fn np_label(playing: bool, app: &str, saran: bool) -> String {
 fn draw_home(g: &mut Gfx, app: &mut App) {
     let accent = app.theme.accent;
     let wp = wallpaper(app, None);
-    if let Some(a) = app.art.clone().filter(|_| wp.is_none()) {
+    if let Some(a) = app.art.clone().filter(|_| wp.is_none() && !gfx::noir()) {
         g.blit(&gfx::backdrop(&a));
     } else {
         wd::backdrop(g, wp.as_ref(), accent, 0x40000000);

@@ -115,6 +115,10 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
             let ai = ACCENTS.iter().position(|a| a.0 == key).unwrap_or(0);
             let dots = ACCENTS.iter().map(|a| if a.2 == 0 { app.theme.nextui_accent.unwrap_or(gfx::RED) } else { a.2 }).collect();
             vec![
+                Group {
+                    title: "Look",
+                    rows: vec![row("look", "Style", Ctl::Popup(gfx::LOOKS.iter().position(|l| l.0 == gfx::look()).unwrap_or(0), gfx::LOOKS.iter().map(|l| l.1).collect(), vec![]))],
+                },
                 Group { title: "Text", rows: vec![row("font", "Font", Ctl::Popup(fi, gfx::FONT_FAMILIES.iter().map(|f| f.1).collect(), vec![]))] },
                 Group {
                     title: "Colour",
@@ -311,6 +315,11 @@ fn choose(app: &mut App, key: &str, i: usize) {
             if let Some(a) = music_apps().get(i) {
                 set_default_music_app(a);
                 app.toast(&format!("Music opens {a}"));
+            }
+        }
+        "look" => {
+            if let Some(l) = gfx::LOOKS.get(i) {
+                gfx::set_look(l.0);
             }
         }
         "font" => {

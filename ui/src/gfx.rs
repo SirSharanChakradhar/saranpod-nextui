@@ -118,6 +118,38 @@ pub fn set_font_choice(key: &str) {
     let _ = std::fs::write(font_choice_file(), key);
 }
 
+// ---------------------------------------------------------------- look
+
+/// Saran's looks: "glass" (frosted, colourful) or "noir" (black and white: near-black
+/// cards with a thin bright rim, like light catching the edge).
+pub const LOOKS: [(&str, &str); 2] = [("glass", "Glass"), ("noir", "Noir")];
+static NOIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NOIR_READ: std::sync::Once = std::sync::Once::new();
+
+fn look_file() -> String {
+    font_choice_file().replace("/font", "/look")
+}
+
+/// The chosen look's key.
+pub fn look() -> &'static str {
+    if noir() { "noir" } else { "glass" }
+}
+
+/// Noir is on (read from disk once, then kept in memory).
+pub fn noir() -> bool {
+    NOIR_READ.call_once(|| {
+        let on = std::fs::read_to_string(look_file()).map(|s| s.trim() == "noir").unwrap_or(false);
+        NOIR.store(on, std::sync::atomic::Ordering::Relaxed);
+    });
+    NOIR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_look(key: &str) {
+    noir();
+    let _ = std::fs::write(look_file(), key);
+    NOIR.store(key == "noir", std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Fonts {
     /// Fonts from `dir` (bold/semibold/medium.otf), or from the chosen family's folder inside it.
     /// Script fallbacks always come from `dir`/fallback.
@@ -242,6 +274,9 @@ impl Gfx {
 
     /// iOS 27 "Liquid Glass" panel over an already blurred backdrop.
     pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if noir() {
+            return self.noir_card(x, y, w, h, r);
+        }
         self.shadow(x, y, w, h, r, 1.0);
         let Some(path) = rrect(x, y, w, h, r) else { return };
         self.px.fill_path(&path, &paint(0x78161619), FillRule::Winding, Transform::identity(), None);
@@ -273,6 +308,45 @@ impl Gfx {
             p.shader = rim;
             p.anti_alias = true;
             self.px.stroke_path(&rp, &p, &Stroke { width: 2.0, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// A Noir card: near-black, a faint lift at the top, and a thin rim that is bright at
+    /// the top-left and fades around the card.
+    fn noir_card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let Some(path) = rrect(x, y, w, h, r) else { return };
+        self.px.fill_path(&path, &paint(0xeb070708), FillRule::Winding, Transform::identity(), None);
+        if let Some(sh) = LinearGradient::new(
+            Point::from_xy(0.0, y),
+            Point::from_xy(0.0, y + h.min(220.0)),
+            vec![GradientStop::new(0.0, col(0x0dffffff)), GradientStop::new(1.0, col(0x00ffffff))],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let mut p = Paint::default();
+            p.shader = sh;
+            p.anti_alias = true;
+            self.px.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+        }
+        if let (Some(rim), Some(rp)) = (
+            LinearGradient::new(
+                Point::from_xy(x, y),
+                Point::from_xy(x + w * 0.6, y + h),
+                vec![
+                    GradientStop::new(0.0, col(0xb3ffffff)),
+                    GradientStop::new(0.25, col(0x40ffffff)),
+                    GradientStop::new(0.6, col(0x14ffffff)),
+                    GradientStop::new(1.0, col(0x2effffff)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ),
+            rrect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, r - 0.75),
+        ) {
+            let mut p = Paint::default();
+            p.shader = rim;
+            p.anti_alias = true;
+            self.px.stroke_path(&rp, &p, &Stroke { width: 1.5, ..Default::default() }, Transform::identity(), None);
         }
     }
 
@@ -1071,6 +1145,10 @@ impl Gfx {
     /// iOS 27 Liquid Glass text: see-through fill with a bright bevelled rim (like the
     /// lock-screen clock). Returns the text width.
     pub fn glass_text(&mut self, f: F, size: f32, s: &str, x: f32, y: f32, tint: u32, align: Align) -> f32 {
+        if noir() {
+            // Noir: plain white; big numbers in a lighter weight, like a watch face
+            return self.text(if size > 80.0 { F::Med } else { f }, size, s, x, y, tint, align);
+        }
         let w = self.fonts.width(f, size, s);
         let left = match align {
             Align::Left => x,
