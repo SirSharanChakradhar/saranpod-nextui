@@ -1039,8 +1039,8 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let _ = accent;
 
     // ---- menu: a title card and the list, or tiles and an actions card
-    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
-    let rects = menu_rects(app.cfg.tiles);
+    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, home_h(app));
+    let rects = menu_rects(app.cfg.tiles, mh);
     let date = fmt_date(app.cfg.datefmt);
     if !app.cfg.tiles {
         g.glass(mx, my, mw, 116.0, 36.0);
@@ -1066,8 +1066,9 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
         }
     } else {
-        g.glass(mx, my, mw, 404.0, 40.0);
-        g.glass(mx, my + 420.0, mw, mh - 420.0, 40.0);
+        let gh = tiles_h(mh);
+        g.glass(mx, my, mw, gh, 40.0);
+        g.glass(mx, my + gh + 16.0, mw, mh - gh - 16.0, 40.0);
         for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {
             let (rx, ry, rw, rh) = rects[i];
             let on = app.zone == Zone::Menu && app.menu_sel == i;
@@ -1079,8 +1080,10 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
             if rh > 100.0 {
                 // a tile: big icon, name under it
-                menu_icon(g, app, icon, glyph, rx + rw / 2.0 - 38.0, ry + 26.0, 76.0, accent);
-                g.text(F::Semi, 26.0, t, rx + rw / 2.0, ry + rh - 26.0, 0xffffffff, Align::Center);
+                // icon and name as one block, centred in the tile
+                let iy = ry + (rh - 116.0) / 2.0;
+                menu_icon(g, app, icon, glyph, rx + rw / 2.0 - 38.0, iy, 76.0, accent);
+                g.text(F::Semi, 26.0, t, rx + rw / 2.0, iy + 120.0, 0xffffffff, Align::Center);
             } else if power {
                 // Power: a round button
                 g.glyph("power", rx + rw / 2.0, ry + rh / 2.0, 34.0, 0xffffffff);
@@ -1298,15 +1301,28 @@ fn menu_icon(g: &mut Gfx, app: &mut App, icon: &str, glyph: &str, x: f32, y: f32
 /// Where each MENU entry sits on Home, for drawing and for moving between them.
 /// List: rows in the card under the title card. Tiles: Music, Files, Apps, Settings as
 /// a 2×2 grid; Control Centre (a pill) and Power (round) in the card below.
-fn menu_rects(tiles: bool) -> [Rect4; 6] {
+/// Height of Home's two columns: down to the dock, or to the bottom edge when there is none.
+fn home_h(app: &App) -> f32 {
+    if app.cfg.dock_list().is_empty() { H as f32 - 76.0 - 32.0 } else { 536.0 }
+}
+
+/// Tiles style: height of the tiles card for columns `mh` tall (the actions card is under it).
+fn tiles_h(mh: f32) -> f32 {
+    mh - 132.0
+}
+
+fn menu_rects(tiles: bool, mh: f32) -> [Rect4; 6] {
     let (mx, my, mw) = (32.0f32, 76.0f32, 404.0f32);
     if !tiles {
-        let (rh, y0) = (64.0, my + 132.0 + 11.0);
+        let rh = ((mh - 132.0 - 22.0) / 6.0).floor();
+        let y0 = my + 132.0 + 11.0;
         std::array::from_fn(|i| (mx + 12.0, y0 + i as f32 * rh, mw - 24.0, rh))
     } else {
         let (t, gap) = (176.0, 20.0);
-        let tile = |c: f32, r: f32| (mx + 16.0 + c * (t + gap), my + 16.0 + r * (t + gap), t, t);
-        let ay = my + 420.0 + 20.0;
+        let gh = tiles_h(mh);
+        let th = (gh - 32.0 - gap) / 2.0; // taller tiles when there is room
+        let tile = |c: f32, r: f32| (mx + 16.0 + c * (t + gap), my + 16.0 + r * (th + gap), t, th);
+        let ay = my + gh + 16.0 + 20.0;
         // Music, Files, Control Centre, Apps, Settings, Power
         [tile(0.0, 0.0), tile(1.0, 0.0), (mx + 20.0, ay, 264.0, 76.0), tile(0.0, 1.0), tile(1.0, 1.0), (mx + mw - 20.0 - 76.0, ay, 76.0, 76.0)]
     }
@@ -2018,8 +2034,8 @@ fn geo_move(rects: &[Rect4], sel: usize, dx: i32, dy: i32) -> Option<usize> {
 
 /// Everything you can select on Home, in screen space: menu rows, the music card, dock icons.
 fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
-    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, 536.0f32);
-    let mut t: Vec<(Zone, usize, Rect4)> = menu_rects(app.cfg.tiles).iter().enumerate().map(|(i, &r)| (Zone::Menu, i, r)).collect();
+    let (mx, my, mw, mh) = (32.0f32, 76.0f32, 404.0f32, home_h(app));
+    let mut t: Vec<(Zone, usize, Rect4)> = menu_rects(app.cfg.tiles, mh).iter().enumerate().map(|(i, &r)| (Zone::Menu, i, r)).collect();
     let (ux, uy) = (mx + mw + 20.0, my);
     let uh = if app.cfg.home.is_empty() { mh } else { 320.0 };
     let uw = W as f32 - 32.0 - ux;
