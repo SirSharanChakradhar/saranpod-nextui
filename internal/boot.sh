@@ -29,7 +29,7 @@ mkdir -p "$USERDATA_PATH/SaranPod" && mount --bind "$SP/data" "$USERDATA_PATH/Sa
 syslogd -S
 trimui_inputd &                       # stock: turns the buttons into a gamepad
 saranpod-sysd init
-( while :; do saranpod-sysd; sleep 1; done ) &   # keys, side switch, jack, audio output, Wi-Fi/BT
+( while :; do saranpod-sysd 2>>"$LOGS_PATH/saranpod-sysd.txt"; sleep 1; done ) &   # keys, side switch, jack, audio output, Wi-Fi/BT
 ( while :; do saranpod-media 2>>"$LOGS_PATH/saranpod-media.txt"; sleep 1; done ) &   # now playing, one sound at a time
 
 # 3. SSH (saranpod-sshd; if it isn't listening on port 22 within 3 s, the old dropbear from the SD card as a safety net)

@@ -9,7 +9,7 @@ use saranpod_ui::widgets as wd;
 use tiny_skia::Pixmap;
 
 /// (name, glyph, icon colour) — iOS Settings colours.
-const CATS: [(&str, &str, u32); 9] = [
+const CATS: [(&str, &str, u32); 10] = [
     ("Wi-Fi", "wifi", 0xff0a84ff),
     ("Bluetooth", "bluetooth", 0xff0a84ff),
     ("Sound", "speaker", 0xffff375f),
@@ -18,6 +18,7 @@ const CATS: [(&str, &str, u32); 9] = [
     ("Home Screen", "apps", 0xffff9f0a),
     ("Battery", "bolt", 0xff30d158),
     ("Sharing", "laptop", 0xff0a84ff),
+    ("Logs", "memo", 0xff636366),
     ("About", "info", 0xff8e8e93),
 ];
 
@@ -48,6 +49,16 @@ pub struct SetUi {
     popup: Option<usize>, // open pop-up menu: highlighted option
     preview: Option<(String, Pixmap)>, // style preview picture, and what it shows
     kb: Option<(&'static str, Keyboard)>, // the on-screen keyboard, and the setting it writes
+    viewer: Option<crate::logs::Viewer>,  // a log open full screen
+}
+
+/// A row key for a log: "log:<path>", made once per path.
+fn log_key(path: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static KEYS: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut k = KEYS.lock().unwrap();
+    k.entry(path.to_string()).or_insert_with(|| Box::leak(format!("log:{path}").into_boxed_str()))
 }
 
 /// Present while Remote Login is turned off (saranpod-sshd waits for it to go).
@@ -65,6 +76,10 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
     let st = saranpod_hw::load();
     let (out_kind, out_name) = app.sys.audio_out();
     match CATS[cat].0 {
+        "Logs" => {
+            let rows = crate::logs::list().into_iter().map(|l| row(log_key(&l.path), l.name.clone(), Ctl::Button(l.info()))).collect();
+            vec![Group { title: "Newest first · A to read", rows }]
+        }
         "Wi-Fi" => vec![
             Group { title: "", rows: vec![row("wifi", "Wi-Fi", Ctl::Toggle(st.wifi))] },
             Group {
@@ -358,6 +373,20 @@ fn choose(app: &mut App, key: &str, i: usize) {
 
 pub fn button(app: &mut App, b: u8) {
     let Some(mut ui) = app.set.take() else { return };
+    if let Some(v) = ui.viewer.as_mut() {
+        match b {
+            B_B | B_MENU => ui.viewer = None,
+            B_X => {
+                if v.clear() {
+                    app.toast("Log cleared");
+                }
+            }
+            B_Y => v.reload(),
+            _ => {}
+        }
+        app.set = Some(ui);
+        return;
+    }
     if let Some((key, kb)) = ui.kb.as_mut() {
         let key: &'static str = key;
         let mut cancel = false;
@@ -404,6 +433,12 @@ pub fn button(app: &mut App, b: u8) {
         (B_A, None) => match cur {
             Some((k, true, _)) => toggle(app, k),
             Some((_, _, Some(i))) => ui.popup = Some(i),
+            Some((k, false, None)) if k.starts_with("log:") => {
+                let path = &k[4..];
+                if let Some(l) = crate::logs::list().into_iter().find(|l| l.path == path) {
+                    ui.viewer = Some(crate::logs::Viewer::open(&l));
+                }
+            }
             Some(("hometitle", false, None)) => ui.kb = Some(("hometitle", Keyboard::new("Home title", &app.cfg.title, 24))),
             Some((k, false, None)) => press(app, k),
             _ => {}
@@ -428,6 +463,11 @@ pub fn button(app: &mut App, b: u8) {
 
 pub fn hat(app: &mut App, dx: i32, dy: i32) {
     let Some(mut ui) = app.set.take() else { return };
+    if let Some(v) = ui.viewer.as_mut() {
+        v.hat(dx, dy);
+        app.set = Some(ui);
+        return;
+    }
     if let Some((_, kb)) = ui.kb.as_mut() {
         kb.hat(dx, dy);
         app.set = Some(ui);
@@ -544,6 +584,14 @@ fn popup_button(g: &mut Gfx, rx: f32, cy: f32, text: &str, dot: Option<u32>, on:
 }
 
 pub fn draw(g: &mut Gfx, app: &mut App) {
+    if let Some(mut ui) = app.set.take() {
+        if let Some(v) = ui.viewer.as_mut() {
+            v.draw(g, &app.sys);
+            app.set = Some(ui);
+            return;
+        }
+        app.set = Some(ui);
+    }
     let Some(ui) = app.set.as_ref() else { return };
     let (cat, right, row, popup) = (ui.cat, ui.right, ui.row, ui.popup);
     let accent = app.theme.accent;
@@ -556,7 +604,7 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
     let sh = H as f32 - sy - 72.0;
     g.glass(sx, sy, sw, sh, 30.0);
     g.text(F::Bold, 34.0, "Settings", sx + 24.0, sy + 50.0, 0xffffffff, Align::Left);
-    let rh = 58.0;
+    let rh = 54.0;
     for (i, (name, glyph, colour)) in CATS.iter().enumerate() {
         let y = sy + 74.0 + i as f32 * rh;
         if i == cat {

@@ -4,6 +4,7 @@
 // background service, which keeps playing while you browse.
 mod adb;
 mod apps;
+mod logs;
 mod settings;
 
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
@@ -1997,7 +1998,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
         }
     }
     let id = items[sel].0;
-    let left: &[(&str, &str)] = if matches!(id, "bright" | "vol") { &[("▲▼", "Adjust"), ("◀▶", "Move")] } else { &[("D-PAD", "Move")] };
+    let left: &[(&str, &str)] = if matches!(id, "bright" | "vol") { &[("↕", "Adjust"), ("↔", "Move")] } else { &[("D-PAD", "Move")] };
     let a = match id {
         "bright" | "vol" => None,
         "restart" | "power" => Some("Press twice"),
