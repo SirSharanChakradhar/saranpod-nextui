@@ -857,6 +857,12 @@ impl Gfx {
     // ---- icons (vector, drawn at centre cx, cy with size s)
 
     /// Apple-style focus: a soft white halo plus a crisp white outline around a rounded rect.
+    /// The focus outline for a glass card: the same corners as the card (Shape settings).
+    pub fn focus_card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let r = card_radius(w, h, r);
+        self.focus(x, y, w, h, r);
+    }
+
     pub fn focus(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         for (k, a) in [(10.0f32, 0x0cu32), (6.0, 0x14), (3.0, 0x22)] {
             if let Some(p) = rrect(x - k, y - k, w + 2.0 * k, h + 2.0 * k, r + k) {
@@ -1557,6 +1563,44 @@ impl Gfx {
 }
 
 /// Fast box blur on a small pixmap (3 passes ≈ gaussian), used for backdrops.
+/// A bright, busy little scene for previewing Liquid glass in Settings: a sunset with a
+/// sun, coloured balls and white stripes, so the bending at the rim is easy to see.
+pub fn preview_scene(w: u32, h: u32) -> Pixmap {
+    let mut px = Pixmap::new(w, h).unwrap();
+    let (fw, fh) = (w as f32, h as f32);
+    if let (Some(r), Some(sh)) = (
+        Rect::from_xywh(0.0, 0.0, fw, fh),
+        LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(fw * 0.3, fh),
+            vec![GradientStop::new(0.0, col(0xff3a7bd5)), GradientStop::new(0.45, col(0xffd96c8c)), GradientStop::new(0.75, col(0xffffa45c)), GradientStop::new(1.0, col(0xff2b1a3d))],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ),
+    ) {
+        let mut p = Paint::default();
+        p.shader = sh;
+        px.fill_rect(r, &p, Transform::identity(), None);
+    }
+    // white diagonal stripes
+    for i in 0..14 {
+        let x = -fh + i as f32 * 60.0;
+        let mut pb = PathBuilder::new();
+        pb.move_to(x, fh);
+        pb.line_to(x + fh, 0.0);
+        if let Some(path) = pb.finish() {
+            px.stroke_path(&path, &paint(0x40ffffff), &Stroke { width: 6.0, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+    let balls = [(0.72, 0.16, 0.14, 0xffffe066), (0.2, 0.42, 0.09, 0xff34c759), (0.8, 0.55, 0.11, 0xff0a84ff), (0.35, 0.8, 0.12, 0xffff3b30), (0.75, 0.88, 0.07, 0xffffffff)];
+    for (bx, by, br, c) in balls {
+        if let Some(path) = PathBuilder::from_circle(fw * bx, fh * by, fw * br) {
+            px.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    px
+}
+
 fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)

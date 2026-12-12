@@ -651,6 +651,55 @@ fn popup_button(g: &mut Gfx, rx: f32, cy: f32, text: &str, dot: Option<u32>, on:
     x
 }
 
+/// The section list on the left.
+fn sidebar(g: &mut Gfx, sx: f32, sy: f32, sw: f32, sh: f32, cat: usize, right: bool, accent: u32) {
+    g.glass(sx, sy, sw, sh, 30.0);
+    g.text(F::Bold, 34.0, "Settings", sx + 24.0, sy + 50.0, 0xffffffff, Align::Left);
+    let rh = 54.0;
+    for (i, (name, glyph, colour)) in CATS.iter().enumerate() {
+        let y = sy + 74.0 + i as f32 * rh;
+        if i == cat {
+            let sel = if right { 0x26ffffff } else if gfx::noir() { 0xffffffff } else { accent };
+            g.pill(sx + 10.0, y + 3.0, sw - 20.0, rh - 6.0, 14.0, sel);
+        }
+        squircle(g, sx + 42.0, y + rh / 2.0, 36.0, *colour, glyph);
+        let fg = if i == cat && !right { if gfx::noir() { 0xff000000 } else { on_accent(accent) } } else { 0xffffffff };
+        g.text(F::Semi, 25.0, name, sx + 76.0, y + rh / 2.0 + 9.0, fg, Align::Left);
+    }
+
+}
+
+/// A live preview of the shape and glass settings: glass cards over a bright scene.
+fn glass_preview(g: &mut Gfx, sx: f32, sy: f32, sw: f32, sh: f32) {
+    thread_local! {
+        static SCENE: std::cell::OnceCell<tiny_skia::Pixmap> = const { std::cell::OnceCell::new() };
+    }
+    SCENE.with(|c| {
+        let scene = c.get_or_init(|| gfx::preview_scene(sw as u32, sh as u32));
+        g.image(scene, sx, sy, sw, sh, gfx::card_radius(sw, sh, 30.0), 1.0);
+    });
+    g.text(F::Bold, 26.0, "Preview", sx + 22.0, sy + 40.0, 0xffffffff, Align::Left);
+    // a square widget, a wide one, a round button and a capsule, like Home
+    let (x, w) = (sx + 20.0, sw - 40.0);
+    let sq = 120.0;
+    g.glass(x, sy + 64.0, sq, sq, 30.0);
+    g.text(F::Bold, 40.0, &saranpod_ui::clock(), x + sq / 2.0, sy + 64.0 + sq / 2.0 + 14.0, 0xffffffff, Align::Center);
+    g.glass(x + sq + 16.0, sy + 64.0, w - sq - 16.0, sq, 30.0);
+    g.glyph("headphones", x + sq + 16.0 + (w - sq - 16.0) / 2.0, sy + 64.0 + sq / 2.0, 44.0, 0xffffffff);
+    g.glass(x, sy + 204.0, w, 170.0, 30.0);
+    g.text(F::Semi, 24.0, "Liquid glass", x + 24.0, sy + 252.0, 0xffffffff, Align::Left);
+    g.text(F::Med, 19.0, "bends what is behind", x + 24.0, sy + 282.0, 0xccffffff, Align::Left);
+    g.text(F::Med, 19.0, "it at the rim", x + 24.0, sy + 306.0, 0xccffffff, Align::Left);
+    let by = sy + 394.0;
+    g.glass(x, by, 96.0, 96.0, 48.0);
+    g.glyph("now", x + 48.0, by + 48.0, 40.0, 0xffffffff);
+    g.glass(x + 112.0, by + 8.0, w - 112.0, 80.0, 40.0);
+    let cw = w - 112.0;
+    for i in 0..3 {
+        g.circle(x + 112.0 + cw * (i as f32 + 1.0) / 4.0, by + 48.0, 12.0, 0xccffffff);
+    }
+}
+
 pub fn draw(g: &mut Gfx, app: &mut App) {
     if let Some(mut ui) = app.set.take() {
         if let Some(v) = ui.viewer.as_mut() {
@@ -667,27 +716,20 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
     wd::backdrop(g, wp.as_ref(), accent, 0x80000000);
     wd::status(g, &app.sys, 48.0, W as f32 - 48.0);
 
-    // ---- sidebar
+    // ---- sidebar (or, while a shape or glass slider is focused, a live preview)
     let (sx, sy, sw) = (28.0, 76.0, 296.0);
     let sh = H as f32 - sy - 72.0;
-    g.glass(sx, sy, sw, sh, 30.0);
-    g.text(F::Bold, 34.0, "Settings", sx + 24.0, sy + 50.0, 0xffffffff, Align::Left);
-    let rh = 54.0;
-    for (i, (name, glyph, colour)) in CATS.iter().enumerate() {
-        let y = sy + 74.0 + i as f32 * rh;
-        if i == cat {
-            let sel = if right { 0x26ffffff } else if gfx::noir() { 0xffffffff } else { accent };
-            g.pill(sx + 10.0, y + 3.0, sw - 20.0, rh - 6.0, 14.0, sel);
-        }
-        squircle(g, sx + 42.0, y + rh / 2.0, 36.0, *colour, glyph);
-        let fg = if i == cat && !right { if gfx::noir() { 0xff000000 } else { on_accent(accent) } } else { 0xffffffff };
-        g.text(F::Semi, 25.0, name, sx + 76.0, y + rh / 2.0 + 9.0, fg, Align::Left);
-    }
-
-    // ---- page
     let groups = page(app, cat);
     let ctl = controls(&groups);
     let focus = if right { ctl.get(row).copied() } else { None };
+    let fkey = focus.and_then(|(gi, ri)| groups.get(gi)?.rows.get(ri)).map(|r| r.key).unwrap_or("");
+    if gfx::SHAPE_KEYS.iter().any(|k| k.0 == fkey) || fkey == "shapereset" {
+        glass_preview(g, sx, sy, sw, sh);
+    } else {
+        sidebar(g, sx, sy, sw, sh, cat, right, accent);
+    }
+
+    // ---- page
     let (px, pw) = (sx + sw + 24.0, W as f32 - (sx + sw + 24.0) - 28.0);
     let (ptop, pbot) = (sy, sy + sh);
     let rh = 64.0;

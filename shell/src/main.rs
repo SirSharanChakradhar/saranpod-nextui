@@ -995,10 +995,10 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             let (rx, ry, rw, rh) = rects[i];
             let on = app.zone == Zone::Menu && app.menu_sel == i;
             let power = i == 5;
-            let r = if power || rh < 100.0 { rh / 2.0 } else { 36.0 };
+            let r = saranpod_ui::gfx::card_radius(rw, rh, if power || rh < 100.0 { rh / 2.0 } else { 36.0 });
             g.pill(rx, ry, rw, rh, r, if on { 0x40ffffff } else { 0x14ffffff });
             if on {
-                g.focus(rx, ry, rw, rh, r);
+                g.focus_card(rx, ry, rw, rh, r);
             }
             if rh > 100.0 {
                 // a tile: big icon, name under it
@@ -1022,7 +1022,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let xl = uh > 400.0;
     let card_focused = app.zone == Zone::Music;
     if card_focused {
-        g.focus(ux, uy, uw, uh, 40.0);
+        g.focus_card(ux, uy, uw, uh, 40.0);
     }
     // widget style: 0 Cover (blurred artwork), 1 Glass, 2 Minimal (no artwork, big type)
     let wstyle = app.widget_style;
@@ -1156,7 +1156,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         for (k, w) in pinned.iter().enumerate() {
             let wx = ux + k as f32 * (sw + 20.0);
             if app.zone == Zone::Pin && app.pin_sel == k {
-                g.focus(wx, sy, sw, sh, wradius(sw, sh));
+                g.focus_card(wx, sy, sw, sh, wradius(sw, sh));
             }
             draw_widget(g, app, w, wx, sy, sw, sh);
         }
@@ -1405,7 +1405,7 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 let y = 182.0 + (r - first_row) as f32 * rowh;
                 let on = i == sel;
                 if on {
-                    g.focus(x, y, tw, tw, 40.0);
+                    g.focus_card(x, y, tw, tw, 40.0);
                 }
                 g.glass(x, y, tw, tw, 40.0);
                 // iOS folder: 3 big icons, and the 4th corner holds a mini 2×2 of the rest
@@ -1854,7 +1854,7 @@ fn draw_widgets_page(g: &mut Gfx, app: &mut App, sel: usize) {
         let y = top + (r - app.wscroll) as f32 * (cell + gap);
         let cw = cell * span as f32 + gap * (span as f32 - 1.0);
         if sel == i {
-            g.focus(x, y, cw, cell, wradius(cw, cell));
+            g.focus_card(x, y, cw, cell, wradius(cw, cell));
         }
         draw_widget(g, app, key, x, y, cw, cell);
         if app.cfg.home.iter().any(|h| h == key) {
@@ -2020,7 +2020,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
         let round = matches!(id, "restart" | "power" | "sleep" | "settings");
         let r = if round { w / 2.0 } else if id == "audio" || id == "bright" || id == "vol" { w.min(h) / 2.0 } else { 44.0 };
         if on {
-            g.focus(x, y, w, h, r);
+            g.focus_card(x, y, w, h, r);
         }
         match id {
             "bright" | "vol" => {
