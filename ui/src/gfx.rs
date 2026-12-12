@@ -322,7 +322,7 @@ impl Gfx {
 
     /// A Noir card: near-black, a faint lift at the top, and a thin rim that is bright at
     /// the top-left and fades around the card.
-    fn noir_card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    pub fn noir_card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let Some(path) = rrect(x, y, w, h, r) else { return };
         self.px.fill_path(&path, &paint(0xeb070708), FillRule::Winding, Transform::identity(), None);
         if let Some(sh) = LinearGradient::new(

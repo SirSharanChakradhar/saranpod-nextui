@@ -7,7 +7,7 @@ use crate::sys::Sys;
 use crate::{mmss, widgets as wd};
 use tiny_skia::Pixmap;
 
-pub const STYLES: [&str; 12] = ["Classic", "Cover", "Glass", "Minimal", "Saran", "Island", "Card", "Retro", "Classic v2", "Classic v3", "Lyrics", "Square"];
+pub const STYLES: [&str; 13] = ["Classic", "Cover", "Glass", "Minimal", "Saran", "Island", "Card", "Retro", "Classic v2", "Classic v3", "Lyrics", "Square", "Noir"];
 pub const WIDGET_STYLES: [&str; 3] = ["Cover", "Glass", "Minimal"];
 
 const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/style.cfg";
@@ -396,6 +396,51 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
     };
     let (wf, hf) = (W as f32, H as f32);
     match style % STYLES.len() {
+        // ---- Noir: one black card with a thin rim light; artwork left, details right,
+        //      hairlines and plain white controls (like the desktop's music widget)
+        12 => {
+            g.fill(0xff000000);
+            wd::status(g, sys, 48.0, wf - 48.0);
+            let (cx0, cy0, cw, ch) = (36.0f32, 96.0f32, wf - 72.0, 560.0f32);
+            g.noir_card(cx0, cy0, cw, ch, 44.0);
+            let asz = ch - 72.0;
+            art(g, np, cx0 + 36.0, cy0 + 36.0, asz, 26.0);
+            let x = cx0 + 36.0 + asz + 40.0;
+            let w = cx0 + cw - 40.0 - x;
+            let label = match (st.playing, np.badge.is_empty()) {
+                (true, true) => "NOW PLAYING".to_string(),
+                (false, true) => "PAUSED".to_string(),
+                (p, false) => format!("{} · {}", if p { "NOW PLAYING" } else { "PAUSED" }, np.badge.to_uppercase()),
+            };
+            g.text(F::Semi, 18.0, &label, x, cy0 + 70.0, 0x8cffffff, Align::Left);
+            g.marquee(F::Semi, 36.0, &sg.title, x, cy0 + 124.0, w, 0xffffffff, Align::Left);
+            let a = g.fit(F::Med, 26.0, &sg.artist, w);
+            g.text(F::Med, 26.0, &a, x, cy0 + 162.0, 0xb3ffffff, Align::Left);
+            if !sg.album.is_empty() && sg.album != sg.title {
+                let al = g.fit(F::Med, 21.0, &sg.album, w);
+                g.text(F::Med, 21.0, &al, x, cy0 + 194.0, 0x66ffffff, Align::Left);
+            }
+            let py = cy0 + 270.0;
+            bar(g, x, py, w, 4.0, frac(st), 0x26ffffff, 0xffffffff, 0.0);
+            hit(Act::Seek, x - 8.0, py - 18.0, w + 16.0, 40.0);
+            let dur = st.duration.max(1.0);
+            g.text(F::Med, 19.0, &mmss(st.position.min(dur)), x, py + 32.0, 0x8cffffff, Align::Left);
+            g.text(F::Med, 19.0, &format!("−{}", mmss(dur - st.position.min(dur))), x + w, py + 32.0, 0x8cffffff, Align::Right);
+            controls(g, st, x + w / 2.0, cy0 + 390.0, 0.8, false);
+            // volume: a hairline between two small speakers
+            let vy = cy0 + ch - 64.0;
+            g.glyph("speaker", x + 10.0, vy, 20.0, 0x8cffffff);
+            g.glyph("speaker", x + w - 10.0, vy, 26.0, 0xccffffff);
+            let (l, r) = (x + 36.0, x + w - 40.0);
+            hit(Act::Volume, x, vy - 22.0, w, 44.0);
+            bar(g, l, vy - 2.0, r - l, 4.0, sys.volume() as f32 / 20.0, 0x26ffffff, 0xffffffff, 0.0);
+            // where it plays, small and grey
+            let (rk, rn) = sys.audio_out();
+            let rn = g.fit(F::Med, 19.0, &rn, cw - 200.0);
+            let tw = g.fonts.width(F::Med, 19.0, &rn);
+            g.glyph(rk, wf / 2.0 - tw / 2.0 - 16.0, cy0 + ch + 42.0, 20.0, 0x99ffffff);
+            g.text(F::Med, 19.0, &rn, wf / 2.0 + 4.0, cy0 + ch + 49.0, 0x99ffffff, Align::Center);
+        }
         // ---- Cover: the artwork fills the screen, details over a dark fade (iOS 27 hero)
         1 => {
             match np.art {
