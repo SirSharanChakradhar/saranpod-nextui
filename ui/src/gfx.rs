@@ -71,8 +71,9 @@ pub enum F {
 }
 
 /// Font families to choose from in Settings: (folder under the fonts dir, name). "sf" = the fonts dir itself.
-pub const FONT_FAMILIES: [(&str, &str); 28] = [
+pub const FONT_FAMILIES: [(&str, &str); 29] = [
     ("sf", "SF Pro"),
+    ("boombrick", "Boombrick (Outfit + Figtree)"),
     ("figtree", "Figtree"),
     ("inter", "Inter"),
     ("jakarta", "Plus Jakarta Sans"),
