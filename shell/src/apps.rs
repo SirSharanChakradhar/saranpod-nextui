@@ -14,6 +14,11 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+/// "Good / connected" green; white in Noir, which stays black and white.
+fn green() -> u32 {
+    if gfx::noir() { 0xffffffff } else { 0xff30d158 }
+}
+
 pub const CFG: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod/apps.cfg";
 
 /// Widget keys that open a pop-up app.
@@ -418,7 +423,7 @@ impl Apps {
         } else {
             "Internet speed from this Brick".into()
         };
-        Self::title(g, x + 16.0, y + 8.0, "bolt", "Speed Test", &sub, 0xff30d158);
+        Self::title(g, x + 16.0, y + 8.0, "bolt", "Speed Test", &sub, green());
         // gauge
         let (cx, cy, r) = (x + 260.0, y + 330.0, 160.0);
         let start = std::f32::consts::PI * 0.75;
@@ -428,7 +433,7 @@ impl Apps {
         // log-ish scale so 5 Mbps and 500 Mbps both read well
         let frac = ((shown.max(0.0) + 1.0).ln() / (1001.0f32).ln()).clamp(0.0, 1.0);
         if frac > 0.0 {
-            let col = if s.phase == "Upload" { 0xffbf5af2 } else { 0xff30d158 };
+            let col = if s.phase == "Upload" { 0xffbf5af2 } else { green() };
             g.arc(cx, cy, r, start, start + sweep * frac, 16.0, col);
         }
         let num = if shown >= 100.0 { format!("{shown:.0}") } else { format!("{shown:.1}") };
@@ -443,7 +448,7 @@ impl Apps {
         let rw = w - 500.0 - 40.0;
         let rows: [(&str, &str, Option<f32>, &str, u32); 4] = [
             ("Ping", "clock", s.ping, "ms", 0xffffd60a),
-            ("Download", "down", s.down, "Mbps", 0xff30d158),
+            ("Download", "down", s.down, "Mbps", green()),
             ("Upload", "up", s.up, "Mbps", 0xffbf5af2),
             ("Home network", "wifi", s.lan, "Mbps", 0xff0a84ff),
         ];
@@ -600,7 +605,7 @@ impl Apps {
         let t = &self.tv;
         let name = if t.name.is_empty() { "TV Remote".to_string() } else { t.name.clone() };
         let sub = if t.status.is_empty() { "Connecting…".to_string() } else { t.status.clone() };
-        Self::title(g, x + 16.0, y + 8.0, "tv", &name, &sub, if t.connected { 0xff30d158 } else { 0xff8e8e93 });
+        Self::title(g, x + 16.0, y + 8.0, "tv", &name, &sub, if t.connected { green() } else { 0xff8e8e93 });
         let lit = |k: &str| self.flash.map(|(l, at)| l == k && at.elapsed() < Duration::from_millis(220)).unwrap_or(false);
         let key_bg = |on: bool| if on { 0xe6ffffff } else { 0x26ffffff };
         let key_fg = |on: bool| if on { 0xff1c1c1e } else { 0xffffffff };
@@ -714,7 +719,7 @@ impl Apps {
         match key {
             "speed" => {
                 let s = &self.speed;
-                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, 0xff30d158);
+                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, green());
                 g.glyph("bolt", x + pad + 16.0, y + pad + 16.0, 17.0, 0xffffffff);
                 g.text(F::Semi, 20.0, "Speed", x + pad + 42.0, y + pad + 23.0, 0xffffffff, Align::Left);
                 let v = if s.running { Some(s.live) } else { s.down };
@@ -785,7 +790,7 @@ impl Apps {
             }
             "tv" => {
                 let t = &self.tv;
-                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, if t.connected { 0xff30d158 } else { 0xff5e5ce6 });
+                g.circle(x + pad + 16.0, y + pad + 16.0, 16.0, if t.connected { green() } else { 0xff5e5ce6 });
                 g.glyph("remote", x + pad + 16.0, y + pad + 16.0, 18.0, 0xffffffff);
                 g.text(F::Semi, 20.0, "TV Remote", x + pad + 42.0, y + pad + 23.0, 0xffffffff, Align::Left);
                 let name = if t.name.is_empty() { self.cfg.get("tv").map(|_| "Android TV".to_string()).unwrap_or("Not set up".into()) } else { t.name.clone() };

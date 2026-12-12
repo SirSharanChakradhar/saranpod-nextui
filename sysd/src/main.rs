@@ -340,12 +340,12 @@ fn led_in_app(which: usize) {
             for p in &all {
                 unsafe { libc::kill(*p, libc::SIGTERM) };
             }
-            std::thread::spawn(move || {
-                sleep(Duration::from_secs(2));
-                for p in &all {
-                    unsafe { libc::kill(*p, libc::SIGKILL) };
-                }
-            });
+            // then for sure, for apps that ignore the polite ask (waits here: the daemon calls
+            // this on its own thread, and the test command must not exit before it)
+            sleep(Duration::from_secs(2));
+            for p in &all {
+                unsafe { libc::kill(*p, libc::SIGKILL) };
+            }
         }
     }
 }
