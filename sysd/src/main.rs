@@ -419,6 +419,14 @@ fn daemon() {
                 if stale {
                     continue;
                 }
+                // every press is noted (time, device, code), so the Brick's extra buttons can be mapped
+                if ev.kind == EV_KEY && ev.value == 1 {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/saranpod-keys.log")
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{} {} key {}\n", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 86400).unwrap_or(0), path.display(), ev.code).as_bytes()));
+                }
                 match (ev.kind, ev.code) {
                     (EV_SW, SW_HEADPHONE) => {
                         let on = ev.value != 0;
@@ -435,14 +443,6 @@ fn daemon() {
                         } else if held.map(|h| h.0) == Some(dir) {
                             held = None;
                         }
-                    }
-                    // a button nobody handles yet: note it, so the Brick's extra buttons can be mapped
-                    (EV_KEY, code) if ev.value == 1 && code != BTN_MENU && code != BTN_SELECT => {
-                        let _ = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open("/tmp/saranpod-keys.log")
-                            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{} key {code}\n", path.display()).as_bytes()));
                     }
                     _ => {}
                 }
