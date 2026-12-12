@@ -45,6 +45,7 @@ struct Cfg {
     tiles: bool,        // Home menu as 2×2 tiles + Control Centre/Power, not the list
     title: String,      // the name on Home's title card
     datefmt: usize,     // which of DATE_FORMATS Home shows
+    pins: Vec<String>,  // apps pinned to the dock (their launch.sh), at most MAX_PINS
     home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
@@ -57,13 +58,13 @@ impl Cfg {
             Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
             None => vec!["battery".into(), "calendar".into()],
         };
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), title: raw("title").filter(|t| !t.is_empty()).unwrap_or_else(|| "SaranPod".into()), datefmt: raw("datefmt").and_then(|v| v.parse().ok()).filter(|&i: &usize| i < DATE_FORMATS.len()).unwrap_or(0), home }
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), title: raw("title").filter(|t| !t.is_empty()).unwrap_or_else(|| "SaranPod".into()), datefmt: raw("datefmt").and_then(|v| v.parse().ok()).filter(|&i: &usize| i < DATE_FORMATS.len()).unwrap_or(0), pins: raw("pins").map(|v| v.split(';').filter(|p| !p.is_empty()).map(String::from).take(MAX_PINS).collect()).unwrap_or_default(), home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
         let _ = std::fs::write(
             format!("{DATA}/theme.cfg"),
-            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\ntitle={}\ndatefmt={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.title.replace('\n', " "), self.datefmt, self.home.join(",")),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\ntitle={}\ndatefmt={}\npins={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.title.replace('\n', " "), self.datefmt, self.pins.join(";"), self.home.join(",")),
         );
     }
 }
@@ -482,6 +483,9 @@ const DOCK: [(&str, Act, &str, &str); 4] = [
     ("Apps", Act::Apps, "ui", "apps"),
 ];
 
+/// Apps that can be pinned to the dock, after Saran's own.
+const MAX_PINS: usize = 3;
+
 fn dock_apps() -> Vec<usize> {
     (0..DOCK.len()).collect()
 }
@@ -766,6 +770,10 @@ impl App {
     }
 
     fn activate_dock(&mut self) {
+        if let Some(launch) = self.dock_sel.checked_sub(self.dock.len()).and_then(|k| self.cfg.pins.get(k)).cloned() {
+            self.launch_pak(&launch);
+            return;
+        }
         let Some(&i) = self.dock.get(self.dock_sel) else { return };
         if i == 0 {
             self.open_music(false);
@@ -1122,7 +1130,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     page_dots(g, 1);
 
     // ---- dock: Music as a round glass button, the other apps in a pill beside it
-    let (round, pill, icons) = dock_layout(&app.dock);
+    let (round, pill, icons) = dock_layout(&app.dock, app.cfg.pins.len());
     if let Some((x, y, w, h)) = round {
         g.glass(x, y, w, h, w / 2.0);
     }
@@ -1131,17 +1139,30 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
         g.glass(px, py, pw, ph, ph / 2.0);
     }
     let isz = 84.0f32;
+    let pins = app.cfg.pins.clone();
     for (k, &(x, y, _, _)) in icons.iter().enumerate() {
-        let i = app.dock[k];
         if app.zone == Zone::Dock && app.dock_sel == k {
             g.pill(x - 8.0, y - 8.0, isz + 16.0, isz + 16.0, if round.is_some() && k == 0 { (isz + 16.0) / 2.0 } else { 28.0 }, 0x40ffffff);
         }
-        let (_, _, kind, icon) = DOCK[i];
-        draw_app_icon(g, app, kind, icon, x, y, isz);
+        match app.dock.get(k) {
+            Some(&i) => {
+                let (_, _, kind, icon) = DOCK[i];
+                draw_app_icon(g, app, kind, icon, x, y, isz);
+            }
+            None => {
+                if let Some(p) = pins.get(k - app.dock.len()) {
+                    draw_app_icon(g, app, "app", &pak_name(p), x, y, isz);
+                }
+            }
+        }
     }
     if app.zone == Zone::Dock {
-        if let (Some(&i), Some(&(x, y, _, _))) = (app.dock.get(app.dock_sel), icons.get(app.dock_sel)) {
-            let label = DOCK[i].0;
+        if let Some(&(x, y, _, _)) = icons.get(app.dock_sel) {
+            let label = match app.dock.get(app.dock_sel) {
+                Some(&i) => DOCK[i].0.to_string(),
+                None => pins.get(app.dock_sel - app.dock.len()).map(|p| pak_name(p)).unwrap_or_default(),
+            };
+            let label = label.as_str();
             let cx = x + isz / 2.0;
             let w = g.fonts.width(F::Semi, 21.0, label) + 30.0;
             g.pill(cx - w / 2.0, y - 18.0 - 48.0, w, 38.0, 19.0, 0xe6202024);
@@ -1179,11 +1200,12 @@ fn menu_rects(tiles: bool) -> [Rect4; 6] {
     }
 }
 
-/// The dock: (round Music button, pill, each icon's square), in DOCK order of `dock`.
-fn dock_layout(dock: &[usize]) -> (Option<Rect4>, Rect4, Vec<Rect4>) {
+/// The dock: (round Music button, pill, each icon's square): Saran's apps in DOCK order
+/// of `dock`, then `pins` pinned apps.
+fn dock_layout(dock: &[usize], pins: usize) -> (Option<Rect4>, Rect4, Vec<Rect4>) {
     let (isz, gap, dy, dh) = (84.0f32, 26.0f32, 628.0f32, 120.0f32);
     let music_first = dock.first() == Some(&0);
-    let rest = dock.len() - music_first as usize;
+    let rest = dock.len() - music_first as usize + pins;
     let pw = if rest == 0 { 0.0 } else { rest as f32 * isz + (rest as f32 - 1.0) * gap + 48.0 };
     let total = pw + if music_first { dh + if rest > 0 { 20.0 } else { 0.0 } } else { 0.0 };
     let x0 = W as f32 / 2.0 - total / 2.0;
@@ -1400,7 +1422,14 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 let l = g.fit(F::Semi, 22.0, an, cw - 20.0);
                 g.text(F::Semi, 22.0, &l, cx, y + isz + 34.0, 0xffffffff, Align::Center);
             }
-            wd::hints(g, &[("MENU", "Home")], &[("B", "Back"), ("A", "Open")]);
+            // Y pins the highlighted app to the dock (consoles can't be pinned)
+            match list.get(ai).filter(|(_, c)| !c.starts_with("sys:")) {
+                Some((_, c)) => {
+                    let y = if app.cfg.pins.contains(c) { "Unpin" } else { "Pin to dock" };
+                    wd::hints(g, &[("MENU", "Home"), ("Y", y)], &[("B", "Back"), ("A", "Open")]);
+                }
+                None => wd::hints(g, &[("MENU", "Home")], &[("B", "Back"), ("A", "Open")]),
+            }
         }
     }
 }
@@ -1839,7 +1868,7 @@ fn home_targets(app: &App) -> Vec<(Zone, usize, Rect4)> {
             t.push((Zone::Pin, k, (ux + k as f32 * (sw + 20.0), sy, sw, sh)));
         }
     }
-    for (k, r) in dock_layout(&app.dock).2.into_iter().enumerate() {
+    for (k, r) in dock_layout(&app.dock, app.cfg.pins.len()).2.into_iter().enumerate() {
         t.push((Zone::Dock, k, r));
     }
     t
@@ -2296,6 +2325,23 @@ fn main() {
                                     lib.open = None;
                                 } else {
                                     app.lib = None;
+                                }
+                            }
+                            B_Y => {
+                                // pin or unpin the highlighted app in the dock
+                                let cmd = lib.open.and_then(|(c, a)| lib.cats[c].1.get(a).cloned()).filter(|(_, c)| !c.starts_with("sys:"));
+                                if let Some((name, cmd)) = cmd {
+                                    if let Some(k) = app.cfg.pins.iter().position(|p| *p == cmd) {
+                                        app.cfg.pins.remove(k);
+                                        app.toast(&format!("{name} unpinned"));
+                                    } else if app.cfg.pins.len() >= MAX_PINS {
+                                        app.toast(&format!("The dock holds {MAX_PINS} apps: unpin one first"));
+                                    } else {
+                                        app.cfg.pins.push(cmd);
+                                        app.toast(&format!("{name} pinned to the dock"));
+                                    }
+                                    app.cfg.save();
+                                    app.dock_sel = 0;
                                 }
                             }
                             B_MENU => {
