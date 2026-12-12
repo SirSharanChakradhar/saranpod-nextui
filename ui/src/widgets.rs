@@ -283,7 +283,9 @@ pub fn hints(g: &mut Gfx, left: &[(&str, &str)], right: &[(&str, &str)]) {
             let bx = if rtl { x - w } else { x };
             g.pill(bx, y - 18.0, w, 36.0, 18.0, 0x66000000);
             g.pill(bx + 5.0, y - 13.0, kw, 26.0, 13.0, 0xe6ffffff);
-            g.text(F::Bold, 17.0, k, bx + 5.0 + kw / 2.0, y + 6.0, 0xff111114, Align::Center);
+            // arrows and other symbols: the bold face lacks them
+            let kf = if k.is_ascii() { F::Bold } else { F::Semi };
+            g.text(kf, 17.0, k, bx + 5.0 + kw / 2.0, y + 6.0, 0xff111114, Align::Center);
             g.text(F::Semi, 21.0, label, bx + kw + 13.0, y + 7.5, FG, Align::Left);
             x = if rtl { bx - 10.0 } else { bx + w + 10.0 };
         }

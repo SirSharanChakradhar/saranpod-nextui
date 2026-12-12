@@ -57,6 +57,8 @@ const FALLBACK: &[(u32, u32, &str)] = &[
     (0x0C00, 0x0C7F, "telugu"),
     (0x0C80, 0x0CFF, "kannada"),
     (0x1F000, 0x1FAFF, "emoji"),
+    (0x2190, 0x21FF, "emoji"), // arrows
+    (0x25A0, 0x25FF, "emoji"), // ▶ ◀ ▲ ▼ and other shapes
     (0x2600, 0x27BF, "emoji"),
     (0x0000, 0x2FFF, "latin"),
 ];

@@ -1525,7 +1525,7 @@ fn month_grid(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
     let pad = 22.0;
     let (gx, gw) = (x + pad, w - 2.0 * pad);
     let cell = gw / 7.0;
-    g.text(F::Bold, 20.0, &MONTHS[mon as usize].to_uppercase(), gx + 2.0, y + 38.0, 0xffff3b30, Align::Left);
+    g.text(F::Bold, 20.0, &MONTHS[mon as usize].to_uppercase(), gx + 2.0, y + 38.0, if gfx::noir() { 0xffffffff } else { 0xffff3b30 }, Align::Left);
     let rows = ((first_wd + ndays + 6) / 7) as f32;
     let gy = y + 64.0;
     let rh = (y + h - 16.0 - (gy + 22.0)) / rows;
@@ -1551,9 +1551,16 @@ fn month_grid(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) {
 fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h: f32) {
     let accent = app.theme.accent;
     let rr = wradius(w, h);
+    let noir = gfx::noir();
+    // Noir keeps colour only for warnings: everything else is white
+    let c = |col: u32| if noir { 0xffffffff } else { col };
     if apps::is_app(kind) {
         g.glass(x, y, w, h, rr);
         app.apps.tile(g, kind, x, y, w, h);
+        return;
+    }
+    if kind == "clock" && noir {
+        noir_clock(g, x, y, w, h, rr);
         return;
     }
     if kind == "clock" || kind == "world" {
@@ -1573,7 +1580,7 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
             let (pct, chg) = app.sys.battery();
             let (bcy, br) = (y + h * 0.44, (h * 0.3).min(w * 0.3));
             g.arc(cx, bcy, br, 0.0, std::f32::consts::TAU, 12.0, 0x33ffffff);
-            let col = if pct <= 20 && !chg { 0xffff3b30 } else { 0xff34c759 };
+            let col = if pct <= 20 && !chg { 0xffff3b30 } else { c(0xff34c759) };
             g.arc(cx, bcy, br, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * pct.min(100) as f32 / 100.0, 12.0, col);
             g.text(F::Bold, 34.0, &format!("{pct}%"), cx, bcy + 12.0, 0xffffffff, Align::Center);
             g.text(F::Med, 20.0, if chg { "Charging" } else { "Battery" }, cx, y + h - 18.0, 0x99ffffff, Align::Center);
@@ -1583,7 +1590,7 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
                 // medium: big date on the left, the month on the right
                 let (wd_, d, _) = saranpod_ui::date();
                 let lw = w * 0.38;
-                g.text(F::Bold, 20.0, &DAYS[wd_ as usize % 7].to_uppercase(), x + 26.0, y + 44.0, 0xffff3b30, Align::Left);
+                g.text(F::Bold, 20.0, &DAYS[wd_ as usize % 7].to_uppercase(), x + 26.0, y + 44.0, c(0xffff3b30), Align::Left);
                 g.text(F::Bold, h * 0.42, &d.to_string(), x + 22.0, y + h * 0.62, 0xffffffff, Align::Left);
                 month_grid(g, x + lw - 10.0, y, w - lw + 10.0, h);
             } else {
@@ -1633,15 +1640,15 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
                 g.pill(bx, yy + 10.0, bw, 7.0, 3.5, 0x33ffffff);
                 g.pill(bx, yy + 10.0, (bw * used.clamp(0.0, 1.0)).max(7.0), 7.0, 3.5, if used > 0.9 { 0xffff9f0a } else { c });
             };
-            row(g, y + h * 0.42, "Internal", st.int_free, st.int_total, 0xff0a84ff);
-            row(g, y + h * 0.68, "SD card", st.sd_free, st.sd_total, 0xff30d158);
+            row(g, y + h * 0.42, "Internal", st.int_free, st.int_total, c(0xff0a84ff));
+            row(g, y + h * 0.68, "SD card", st.sd_free, st.sd_total, c(0xff30d158));
         }
         "wifi" => {
             let on = app.sys.wifi();
             let r = (h * 0.17).min(36.0);
             let cy = y + h * 0.36;
-            g.circle(cx, cy, r, if on { 0xff0a84ff } else { 0x33ffffff });
-            g.glyph("wifi", cx, cy, r * 0.95, 0xffffffff);
+            g.circle(cx, cy, r, if on { c(0xff0a84ff) } else { 0x33ffffff });
+            g.glyph("wifi", cx, cy, r * 0.95, if on && noir { 0xff000000 } else { 0xffffffff });
             g.text(F::Semi, 23.0, if on { "Connected" } else { "Not connected" }, cx, y + h * 0.72, 0xffffffff, Align::Center);
             let ip = if on && !st.ip.is_empty() { st.ip.clone() } else { "Wi-Fi".into() };
             g.text(F::Med, 18.0, &ip, cx, y + h - 18.0, 0x99ffffff, Align::Center);
@@ -1656,12 +1663,39 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
                 g.pill(bx, yy + 10.0, bw, 7.0, 3.5, 0x33ffffff);
                 g.pill(bx, yy + 10.0, (bw * frac.clamp(0.0, 1.0)).max(7.0), 7.0, 3.5, c);
             };
-            row(g, y + h * 0.42, "Memory", format!("{:.0}%", st.mem_pct), st.mem_pct / 100.0, 0xff30d158);
-            row(g, y + h * 0.68, "Temperature", format!("{:.0}°C", st.temp), st.temp / 90.0, if st.temp > 70.0 { 0xffff9f0a } else { 0xff64d2ff });
+            row(g, y + h * 0.42, "Memory", format!("{:.0}%", st.mem_pct), st.mem_pct / 100.0, c(0xff30d158));
+            row(g, y + h * 0.68, "Temperature", format!("{:.0}°C", st.temp), st.temp / 90.0, if st.temp > 70.0 { 0xffff9f0a } else { c(0xff64d2ff) });
             let (hh, mm) = (st.uptime / 3600, st.uptime / 60 % 60);
             g.text(F::Med, 18.0, &format!("Up {hh}h {mm}m"), bx, y + h - 16.0, 0x80ffffff, Align::Left);
         }
     }
+}
+
+/// Noir clock: a black card with minute ticks around its edge, like a watch bezel, and a
+/// big light time in the middle.
+fn noir_clock(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32, rr: f32) {
+    g.glass(x, y, w, h, rr);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    // ticks on a rounded square (a superellipse), pointing at the centre
+    let (a, b) = (w / 2.0 - 14.0, h / 2.0 - 14.0);
+    let n = 4.0f32;
+    for i in 0..60 {
+        let t = i as f32 / 60.0 * std::f32::consts::TAU;
+        let (cs, sn) = (t.cos(), t.sin());
+        let r = ((cs / a).abs().powf(n) + (sn / b).abs().powf(n)).powf(-1.0 / n);
+        let major = i % 5 == 0;
+        let len = if major { 12.0 } else { 7.0 };
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(cx + cs * r, cy + sn * r);
+        pb.line_to(cx + cs * (r - len), cy + sn * (r - len));
+        if let Some(p) = pb.finish() {
+            let st = tiny_skia::Stroke { width: if major { 2.5 } else { 1.5 }, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+            g.px.stroke_path(&p, &gfx::paint(if major { 0xe6ffffff } else { 0x73ffffff }), &st, tiny_skia::Transform::identity(), None);
+        }
+    }
+    let t = saranpod_ui::clock();
+    let size = ((h - 60.0) * 0.62).min((w - 60.0) * 0.36);
+    g.text(F::Med, size, &t, cx, cy + size * 0.36, 0xffffffff, Align::Center);
 }
 
 /// Widgets page: every widget (A puts it on / takes it off the Home screen).
