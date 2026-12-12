@@ -65,6 +65,8 @@ impl Theme {
             Some(&(_, _, c)) if c != 0 => c,
             _ => nextui_accent.unwrap_or(gfx::RED),
         };
+        // Noir is black and white: a soft grey stands in for any colour accent
+        let accent = if gfx::noir() { 0xff7c7c80 } else { accent };
         Theme { accent, nextui_accent, cache: HashMap::new() }
     }
 

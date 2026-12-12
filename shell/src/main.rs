@@ -977,7 +977,8 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     }
     // widget style: 0 Cover (blurred artwork), 1 Glass, 2 Minimal (no artwork, big type)
     let wstyle = app.widget_style;
-    match app.art_bg.clone().filter(|_| app.music.song.is_some() && wstyle == 0) {
+    let noir = gfx::noir();
+    match app.art_bg.clone().filter(|_| app.music.song.is_some() && wstyle == 0 && !noir) {
         Some(bg) => {
             g.shadow(ux, uy, uw, uh, 40.0, 2.0);
             g.image(&bg, ux, uy, uw, uh, 40.0, 1.0);
@@ -1037,12 +1038,24 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
             let dur = st.duration.max(1.0);
             let (px, pw, py) = (ux + 26.0, uw - 52.0, uy + uh - if xl { 150.0 } else { 98.0 });
-            g.pill(px, py, pw, 7.0, 3.5, 0x33ffffff);
-            g.pill(px, py, (pw * st.position.min(dur) / dur).max(7.0), 7.0, 3.5, 0xe6ffffff);
+            // Noir: a hairline progress bar
+            let bh = if noir { 4.0 } else { 7.0 };
+            g.pill(px, py, pw, bh, bh / 2.0, if noir { 0x26ffffff } else { 0x33ffffff });
+            g.pill(px, py, (pw * st.position.min(dur) / dur).max(bh), bh, bh / 2.0, if noir { 0xffffffff } else { 0xe6ffffff });
             g.text(F::Med, 19.0, &mmss(st.position), px, py + 30.0, 0x99ffffff, Align::Left);
             g.text(F::Med, 19.0, &format!("-{}", mmss(dur - st.position)), px + pw, py + 30.0, 0x99ffffff, Align::Right);
             let cy = uy + uh - if xl { 82.0 } else { 40.0 };
             let c = ux + uw / 2.0;
+            if noir {
+                // Noir: plain white controls, no buttons around them
+                g.skip(c - 96.0, cy, 30.0, 0xffffffff, false);
+                if st.playing {
+                    g.pause(c, cy, 38.0, 0xffffffff);
+                } else {
+                    g.play(c + 4.0, cy, 42.0, 0xffffffff);
+                }
+                g.skip(c + 96.0, cy, 30.0, 0xffffffff, true);
+            } else {
             // big cream play button + frosted round skip buttons
             g.circle(c - 100.0, cy, 28.0, 0x33ffffff);
             g.skip(c - 100.0, cy, 26.0, 0xffffffff, false);
@@ -1054,6 +1067,7 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
             }
             g.circle(c + 100.0, cy, 28.0, 0x33ffffff);
             g.skip(c + 100.0, cy, 26.0, 0xffffffff, true);
+            }
         }
         None => {
             // nothing to show: the card becomes a big clock

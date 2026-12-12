@@ -320,6 +320,7 @@ fn choose(app: &mut App, key: &str, i: usize) {
         "look" => {
             if let Some(l) = gfx::LOOKS.get(i) {
                 gfx::set_look(l.0);
+                app.theme = Theme::load(app.cfg.follow_theme);
             }
         }
         "font" => {
