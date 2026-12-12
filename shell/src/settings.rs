@@ -164,7 +164,9 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                 },
             ]
         }
-        "Home Screen" => vec![
+        "Home Screen" => {
+            let hidden = crate::hidden_apps();
+            let mut groups = vec![
             Group {
                 title: "Menu",
                 rows: vec![
@@ -187,7 +189,13 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                     row("clocks", "Clock widgets", Ctl::Toggle(app.cfg.clocks)),
                 ],
             },
-        ],
+            ];
+            if !hidden.is_empty() {
+                let rows = hidden.iter().map(|h| row(log_key(&format!("hid:{h}")), crate::pak_name(h), Ctl::Button("Show".into()))).collect();
+                groups.push(Group { title: "Hidden apps · A shows it again", rows });
+            }
+            groups
+        }
         "Sharing" => {
             let on = !std::path::Path::new(SSH_OFF).exists();
             let listening = std::fs::read_to_string("/proc/net/tcp").map(|t| t.contains(":0016 00000000:0000 0A")).unwrap_or(false);
@@ -464,6 +472,16 @@ pub fn button(app: &mut App, b: u8) {
                     ui.confirm = Some((key.to_string(), std::time::Instant::now()));
                 }
             }
+            Some((k, false, None)) if k.starts_with("log:hid:") => {
+                let launch = &k["log:hid:".len()..];
+                let mut h = crate::hidden_apps();
+                h.retain(|x| x != launch);
+                crate::set_hidden_apps(&h);
+                app.toast(&format!("{} is back in the App Library", crate::pak_name(launch)));
+                if ui.row > 0 {
+                    ui.row -= 1;
+                }
+            }
             Some((k, false, None)) if k.starts_with("log:") => {
                 let path = &k[4..];
                 if let Some(l) = crate::logs::list().into_iter().find(|l| l.path == path) {
@@ -676,12 +694,15 @@ pub fn draw(g: &mut Gfx, app: &mut App) {
         None => 0.0,
     };
     let oy = ptop - scroll;
-    g.text(F::Bold, 40.0, CATS[cat].0, px + 6.0, oy + 34.0, 0xffffffff, Align::Left);
+    // scrolled up: what has left the top is not drawn (it would cover the status bar)
+    if oy >= ptop - 2.0 {
+        g.text(F::Bold, 40.0, CATS[cat].0, px + 6.0, oy + 34.0, 0xffffffff, Align::Left);
+    }
     let mut popup_at = None;
     for (gi, gr) in groups.iter().enumerate() {
         let (gy, gh, ty) = pos[gi];
         let (gy, ty) = (oy + gy, oy + ty);
-        if gy > pbot || gy + gh < ptop {
+        if gy > pbot || gy + gh < ptop || (gr.title.is_empty() && gy < ptop - 2.0) || (!gr.title.is_empty() && ty < ptop - 2.0) {
             continue;
         }
         if !gr.title.is_empty() {

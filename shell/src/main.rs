@@ -390,8 +390,35 @@ fn console_name(folder: &str) -> String {
     }
 }
 
+/// Apps the user hid from the App Library (their launch.sh, one per line).
+fn hidden_apps() -> Vec<String> {
+    std::fs::read_to_string(format!("{DATA}/hidden-apps")).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+pub fn set_hidden_apps(v: &[String]) {
+    let _ = std::fs::write(format!("{DATA}/hidden-apps"), v.join("\n"));
+}
+
+/// Delete an app for good: its folder on the SD card, and its copy on internal storage
+/// when the SD folder is a bind mount of it (apps moved to /mnt/UDISK/Apps).
+fn delete_app(launch: &str) -> bool {
+    let Some(dir) = std::path::Path::new(launch).parent() else { return false };
+    let Some(pak) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
+    if !pak.ends_with(".pak") || !dir.starts_with(format!("{SD}/Tools")) {
+        return false; // only app folders, never anything else
+    }
+    let mounted = std::process::Command::new("mountpoint").arg("-q").arg(dir).status().map(|s| s.success()).unwrap_or(false);
+    if mounted {
+        let _ = std::process::Command::new("umount").arg(dir).status();
+    }
+    let internal = format!("/mnt/UDISK/Apps/{pak}");
+    let _ = std::fs::remove_dir_all(&internal);
+    std::fs::remove_dir_all(dir).is_ok() || !dir.exists()
+}
+
 fn library() -> Vec<(String, Vec<AppEntry>)> {
-    let all = apps();
+    let hidden = hidden_apps();
+    let all: Vec<AppEntry> = apps().into_iter().filter(|a| !hidden.contains(&a.1)).collect();
     let mut out: Vec<(String, Vec<AppEntry>)> = CATS.iter().map(|(c, _)| (c.to_string(), vec![])).collect();
     // Games: the consoles first (from Roms/), then game-related apps
     out[0].1.extend(systems().into_iter().map(|(f, _)| (console_name(&f), format!("sys:{f}"))));
@@ -411,6 +438,12 @@ struct Lib {
     cats: Vec<(String, Vec<AppEntry>)>,
     sel: usize,
     open: Option<(usize, usize)>, // (category, app)
+    menu: Option<(usize, bool)>,  // the app menu (X): highlighted option, delete asked once
+}
+
+/// The app menu's options for an app.
+fn app_menu(pinned: bool) -> [&'static str; 3] {
+    [if pinned { "Unpin from dock" } else { "Pin to dock" }, "Hide", "Delete"]
 }
 
 const LIB_COLS: usize = 4;
@@ -741,7 +774,7 @@ impl App {
                 let items = systems().into_iter().map(|(s, _)| Item::System(s)).collect();
                 self.push("Games", "‹ Home", items, Some(format!("{SD}/Roms")), true);
             }
-            Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None }),
+            Act::Apps => self.lib = Some(Lib { cats: library(), sel: 0, open: None, menu: None }),
             Act::Music => self.open_music(false),
             Act::Settings => self.set = Some(settings::SetUi::default()),
             Act::Files => {
@@ -1422,11 +1455,39 @@ fn draw_library(g: &mut Gfx, app: &mut App) {
                 let l = g.fit(F::Semi, 22.0, an, cw - 20.0);
                 g.text(F::Semi, 22.0, &l, cx, y + isz + 34.0, 0xffffffff, Align::Center);
             }
-            // Y pins the highlighted app to the dock (consoles can't be pinned)
+            // Y pins the highlighted app to the dock; X opens its menu (consoles have neither)
             match list.get(ai).filter(|(_, c)| !c.starts_with("sys:")) {
-                Some((_, c)) => {
-                    let y = if app.cfg.pins.contains(c) { "Unpin" } else { "Pin to dock" };
-                    wd::hints(g, &[("MENU", "Home"), ("Y", y)], &[("B", "Back"), ("A", "Open")]);
+                Some((an, c)) => {
+                    let pinned = app.cfg.pins.contains(c);
+                    let y = if pinned { "Unpin" } else { "Pin to dock" };
+                    match app.lib.as_ref().and_then(|l| l.menu) {
+                        Some((opt, asked)) => {
+                            // the app menu: a small card in the middle
+                            g.rect(0.0, 0.0, W as f32, H as f32, 0x99000000);
+                            let opts = app_menu(pinned);
+                            let (mw, rh) = (440.0f32, 64.0f32);
+                            let mh = 84.0 + rh * opts.len() as f32 + 16.0;
+                            let (mx, my) = (W as f32 / 2.0 - mw / 2.0, H as f32 / 2.0 - mh / 2.0);
+                            g.glass(mx, my, mw, mh, 32.0);
+                            g.pill(mx, my, mw, mh, 32.0, 0xd9101012);
+                            let t = g.fit(F::Bold, 28.0, an, mw - 60.0);
+                            g.text(F::Bold, 28.0, &t, mx + 30.0, my + 54.0, 0xffffffff, Align::Left);
+                            for (i, o) in opts.iter().enumerate() {
+                                let y = my + 84.0 + i as f32 * rh;
+                                if i == opt {
+                                    g.pill(mx + 12.0, y + 4.0, mw - 24.0, rh - 8.0, 16.0, 0x33ffffff);
+                                }
+                                let (label, col) = match i {
+                                    2 if asked => ("Press A again to delete", 0xffff453a),
+                                    2 => (*o, 0xffff453a),
+                                    _ => (*o, 0xffffffff),
+                                };
+                                g.text(F::Semi, 25.0, label, mx + 32.0, y + rh / 2.0 + 9.0, col, Align::Left);
+                            }
+                            wd::hints(g, &[], &[("B", "Close"), ("A", "Choose")]);
+                        }
+                        None => wd::hints(g, &[("MENU", "Home"), ("Y", y), ("X", "Options")], &[("B", "Back"), ("A", "Open")]),
+                    }
                 }
                 None => wd::hints(g, &[("MENU", "Home")], &[("B", "Back"), ("A", "Open")]),
             }
@@ -2300,6 +2361,68 @@ fn main() {
                     }
                     // App Library (unless a game list opened from it is showing)
                     if let Some(lib) = app.lib.as_mut().filter(|_| app.stack.is_empty()) {
+                        // the app menu, while it is open
+                        if let (Some((opt, asked)), Some((c, a))) = (lib.menu, lib.open) {
+                            let Some((name, cmd)) = lib.cats[c].1.get(a).cloned() else {
+                                lib.menu = None;
+                                continue;
+                            };
+                            match button_idx {
+                                B_A => match opt {
+                                    0 => {
+                                        if let Some(k) = app.cfg.pins.iter().position(|p| *p == cmd) {
+                                            app.cfg.pins.remove(k);
+                                            app.toast(&format!("{name} unpinned"));
+                                        } else if app.cfg.pins.len() >= MAX_PINS {
+                                            app.toast(&format!("The dock holds {MAX_PINS} apps: unpin one first"));
+                                        } else {
+                                            app.cfg.pins.push(cmd.clone());
+                                            app.toast(&format!("{name} pinned to the dock"));
+                                        }
+                                        app.cfg.save();
+                                        app.dock_sel = 0;
+                                        if let Some(l) = app.lib.as_mut() {
+                                            l.menu = None;
+                                        }
+                                    }
+                                    1 => {
+                                        let mut h = hidden_apps();
+                                        h.push(cmd.clone());
+                                        set_hidden_apps(&h);
+                                        app.cfg.pins.retain(|p| *p != cmd);
+                                        app.cfg.save();
+                                        if let Some(l) = app.lib.as_mut() {
+                                            l.menu = None;
+                                            l.cats = library();
+                                            l.open = None;
+                                        }
+                                        app.toast(&format!("{name} hidden · Settings › Home Screen shows it again"));
+                                    }
+                                    _ if !asked => lib.menu = Some((2, true)),
+                                    _ => {
+                                        let ok = delete_app(&cmd);
+                                        app.cfg.pins.retain(|p| *p != cmd);
+                                        app.cfg.save();
+                                        if let Some(l) = app.lib.as_mut() {
+                                            l.menu = None;
+                                            l.cats = library();
+                                            l.open = None;
+                                        }
+                                        app.toast(&if ok { format!("{name} deleted") } else { format!("Couldn't delete {name}") });
+                                    }
+                                },
+                                B_B | B_X => lib.menu = None,
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        if button_idx == B_X {
+                            let ok = lib.open.and_then(|(c, a)| lib.cats[c].1.get(a)).is_some_and(|(_, c)| !c.starts_with("sys:"));
+                            if ok {
+                                lib.menu = Some((0, false));
+                            }
+                            continue;
+                        }
                         match button_idx {
                             B_A => match lib.open {
                                 None => {
@@ -2472,6 +2595,10 @@ fn main() {
                         continue;
                     }
                     if let Some(lib) = app.lib.as_mut().filter(|_| app.stack.is_empty()) {
+                        if let Some((opt, _)) = lib.menu {
+                            lib.menu = Some(((opt as i32 + dy).clamp(0, 2) as usize, false));
+                            continue;
+                        }
                         if lib.open.is_none() && dx < 0 && lib.sel % LIB_COLS == 0 {
                             app.lib = None; // ← Home
                             app.zone = Zone::Music;
