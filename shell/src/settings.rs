@@ -41,6 +41,13 @@ struct Group {
     rows: Vec<SRow>,
 }
 
+impl SetUi {
+    /// Settings opened on one section (by its name in CATS), with the focus in it.
+    pub fn at(name: &str) -> SetUi {
+        SetUi { cat: CATS.iter().position(|c| c.0 == name).unwrap_or(0), right: true, ..Default::default() }
+    }
+}
+
 #[derive(Default)]
 pub struct SetUi {
     cat: usize,
@@ -95,6 +102,13 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                 .collect();
             let logs = crate::logs::list().into_iter().map(|l| row(log_key(&l.path), l.name.clone(), Ctl::Button(l.info()))).collect();
             vec![
+                Group {
+                    title: "Buttons",
+                    rows: vec![
+                        row("led1", "Left light button", Ctl::Popup(app.cfg.led[0], crate::LED_ACTIONS.to_vec(), vec![])),
+                        row("led2", "Right light button", Ctl::Popup(app.cfg.led[1], crate::LED_ACTIONS.to_vec(), vec![])),
+                    ],
+                },
                 Group { title: "Running · A stops an app or restarts a service", rows: running },
                 Group { title: "Logs · newest first", rows: logs },
             ]
@@ -381,6 +395,10 @@ fn choose(app: &mut App, key: &str, i: usize) {
         return;
     }
     match key {
+        "led1" | "led2" => {
+            app.cfg.led[if key == "led1" { 0 } else { 1 }] = i.min(crate::LED_ACTIONS.len() - 1);
+            app.cfg.save();
+        }
         "datefmt" => {
             app.cfg.datefmt = i;
             app.cfg.save();

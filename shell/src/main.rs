@@ -29,6 +29,12 @@ const B_R1: u8 = 5;
 const B_SELECT: u8 = 6;
 const B_START: u8 = 7;
 const B_MENU: u8 = 8;
+// the two buttons with lights (kernel codes 317 and 318)
+const B_LED1: u8 = 9;
+const B_LED2: u8 = 10;
+
+/// What a light button can do (Settings > System > Buttons).
+pub const LED_ACTIONS: [&str; 6] = ["Recent apps", "Now Playing", "Control Centre", "Play / Pause", "Home", "Nothing"];
 
 const DATA: &str = "/mnt/SDCARD/.userdata/tg5040/SaranPod";
 const PAKS: &str = "/usr/saranpod/bin/saranpod-paks";
@@ -47,6 +53,7 @@ struct Cfg {
     datefmt: usize,     // which of DATE_FORMATS Home shows
     pins: Vec<String>,  // apps pinned to the dock (their launch.sh), at most MAX_PINS
     recents: Vec<String>, // apps opened lately, newest first (the dock shows them after the pins)
+    led: [usize; 2],      // what the two light buttons do: indexes into LED_ACTIONS
     home: Vec<String>,  // widgets shown on the Home screen (up to 2)
 }
 
@@ -59,13 +66,16 @@ impl Cfg {
             Some(v) => v.split(',').filter(|w| WIDGETS.iter().any(|(k, _)| k == w)).map(String::from).take(2).collect(),
             None => vec!["battery".into(), "calendar".into()],
         };
-        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), title: raw("title").filter(|t| !t.is_empty()).unwrap_or_else(|| "SaranPod".into()), datefmt: raw("datefmt").and_then(|v| v.parse().ok()).filter(|&i: &usize| i < DATE_FORMATS.len()).unwrap_or(0), pins: raw("pins").map(|v| v.split(';').filter(|p| !p.is_empty()).map(String::from).take(MAX_PINS).collect()).unwrap_or_default(), recents: raw("recents").map(|v| v.split(';').filter(|p| !p.is_empty()).map(String::from).take(8).collect()).unwrap_or_default(), home }
+        Cfg { follow_theme: get("follow_theme", false), wallpaper: get("wallpaper", true), clock12: get("clock12", false), clocks: get("clocks", false), tiles: get("tiles", false), title: raw("title").filter(|t| !t.is_empty()).unwrap_or_else(|| "SaranPod".into()), datefmt: raw("datefmt").and_then(|v| v.parse().ok()).filter(|&i: &usize| i < DATE_FORMATS.len()).unwrap_or(0), pins: raw("pins").map(|v| v.split(';').filter(|p| !p.is_empty()).map(String::from).take(MAX_PINS).collect()).unwrap_or_default(), recents: raw("recents").map(|v| v.split(';').filter(|p| !p.is_empty()).map(String::from).take(8).collect()).unwrap_or_default(), led: {
+            let v: Vec<usize> = raw("led").unwrap_or_else(|| "0,1".into()).split(',').filter_map(|x| x.parse().ok()).filter(|&i: &usize| i < LED_ACTIONS.len()).collect();
+            [v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(1)]
+        }, home }
     }
     fn save(&self) {
         let _ = std::fs::create_dir_all(DATA);
         let _ = std::fs::write(
             format!("{DATA}/theme.cfg"),
-            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\ntitle={}\ndatefmt={}\npins={}\nrecents={}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.title.replace('\n', " "), self.datefmt, self.pins.join(";"), self.recents.join(";"), self.home.join(",")),
+            format!("follow_theme={}\nwallpaper={}\nclock12={}\nclocks={}\ntiles={}\ntitle={}\ndatefmt={}\npins={}\nrecents={}\nled={},{}\nhome={}\n", self.follow_theme as u8, self.wallpaper as u8, self.clock12 as u8, self.clocks as u8, self.tiles as u8, self.title.replace('\n', " "), self.datefmt, self.pins.join(";"), self.recents.join(";"), self.led[0], self.led[1], self.home.join(",")),
         );
     }
 }
@@ -826,6 +836,43 @@ impl App {
                 let _ = std::fs::write("/tmp/saranpod_games", "");
                 self.quit = true;
             }
+        }
+    }
+
+    /// A light button: LED_ACTIONS[act].
+    fn led_button(&mut self, act: usize) {
+        let close = |a: &mut App| {
+            a.cc = None;
+            a.widgets = None;
+            a.apps.open = None;
+            a.lib = None;
+            a.stack.clear();
+            a.now = false;
+            a.set = None;
+        };
+        match act {
+            0 => {
+                close(self);
+                self.set = Some(settings::SetUi::at("System"));
+            }
+            1 => {
+                close(self);
+                if self.music.song.is_some() {
+                    self.np_style = saranpod_ui::nowplaying::load().0;
+                    self.now = true;
+                } else {
+                    self.open_music(false);
+                }
+            }
+            2 => self.cc = if self.cc.is_some() { None } else { Some(0) },
+            3 => {
+                media::send("toggle");
+            }
+            4 => {
+                close(self);
+                self.zone = Zone::Menu;
+            }
+            _ => {}
         }
     }
 
@@ -2181,6 +2228,8 @@ fn test_input() -> Vec<Event> {
                 "start" => btn(B_START),
                 "select" => btn(B_SELECT),
                 "menu" => btn(B_MENU),
+                "led1" => btn(B_LED1),
+                "led2" => btn(B_LED2),
                 "up" => hat(HatState::Up),
                 "down" => hat(HatState::Down),
                 "left" => hat(HatState::Left),
@@ -2310,6 +2359,12 @@ fn main() {
                         if which != TEST_PAD {
                             app.apps.watcher.as_mut().map(|w| w.button(button_idx));
                         }
+                        continue;
+                    }
+                    // the light buttons work on every screen of Saran
+                    if button_idx == B_LED1 || button_idx == B_LED2 {
+                        let act = app.cfg.led[(button_idx - B_LED1) as usize];
+                        app.led_button(act);
                         continue;
                     }
                     // an open pop-up app takes every button
