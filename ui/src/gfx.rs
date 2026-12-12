@@ -147,6 +147,44 @@ pub fn noir() -> bool {
     NOIR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// ---------------------------------------------------------------- text size
+
+/// Settings > Display > Text size: (name, scale). Big display text (over 60 px, like
+/// the big clock) is already sized to its card and keeps its size.
+pub const TEXT_SIZES: [(&str, f32); 4] = [("Small", 0.9), ("Default", 1.0), ("Large", 1.12), ("Larger", 1.25)];
+static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn text_size_file() -> String {
+    font_choice_file().replace("/font", "/textsize")
+}
+
+/// The chosen text size, as an index into TEXT_SIZES.
+pub fn text_size() -> usize {
+    let s = text_scale_raw();
+    TEXT_SIZES.iter().position(|t| (t.1 - s).abs() < 0.001).unwrap_or(1)
+}
+
+pub fn set_text_size(i: usize) {
+    let scale = TEXT_SIZES.get(i).map(|t| t.1).unwrap_or(1.0);
+    let _ = std::fs::write(text_size_file(), format!("{scale}"));
+    TEXT_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn text_scale_raw() -> f32 {
+    let b = TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed);
+    if b != 0 {
+        return f32::from_bits(b);
+    }
+    let v = std::fs::read_to_string(text_size_file()).ok().and_then(|t| t.trim().parse::<f32>().ok()).filter(|v| (0.5..2.0).contains(v)).unwrap_or(1.0);
+    TEXT_SCALE.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    v
+}
+
+/// The size text is really drawn at.
+pub fn scaled(size: f32) -> f32 {
+    if size > 60.0 { size } else { size * text_scale_raw() }
+}
+
 pub fn set_look(key: &str) {
     noir();
     let _ = std::fs::write(look_file(), key);
@@ -210,6 +248,7 @@ impl Fonts {
         p
     }
     pub fn width(&self, f: F, size: f32, s: &str) -> f32 {
+        let size = scaled(size);
         s.chars().map(|c| self.font_for(f, c).metrics(c, size).advance_width).sum()
     }
     /// Truncate with an ellipsis to fit `w`.
@@ -217,11 +256,12 @@ impl Fonts {
         if self.width(f, size, s) <= w {
             return s.to_string();
         }
-        let ell = self.primary(f).metrics('…', size).advance_width;
+        let k = scaled(size);
+        let ell = self.primary(f).metrics('…', k).advance_width;
         let mut acc = 0.0;
         let mut out = String::new();
         for c in s.chars() {
-            let a = self.font_for(f, c).metrics(c, size).advance_width;
+            let a = self.font_for(f, c).metrics(c, k).advance_width;
             if acc + a + ell > w {
                 break;
             }
@@ -448,11 +488,12 @@ impl Gfx {
         let pw = self.px.width() as i32;
         let ph = self.px.height() as i32;
         let key_f = f as u8;
-        let sz = (size * 4.0) as u32;
+        let rsize = scaled(size);
+        let sz = (rsize * 4.0) as u32;
         for c in s.chars() {
             let key = (key_f, c, sz);
             if !self.fonts.cache.contains_key(&key) {
-                let g = self.fonts.font_for(f, c).rasterize(c, size);
+                let g = self.fonts.font_for(f, c).rasterize(c, rsize);
                 self.fonts.cache.insert(key, g);
             }
             let (m, cov) = &self.fonts.cache[&key];
@@ -1166,8 +1207,8 @@ impl Gfx {
             Align::Right => x - w,
         };
         let pad = 6.0;
-        let (lw, lh) = ((w + 2.0 * pad).ceil() as u32, (size * 1.4).ceil() as u32);
-        let (ox, oy) = ((left - pad).floor() as i32, (y - size * 1.1).floor() as i32);
+        let (lw, lh) = ((w + 2.0 * pad).ceil() as u32, (scaled(size) * 1.4).ceil() as u32);
+        let (ox, oy) = ((left - pad).floor() as i32, (y - scaled(size) * 1.1).floor() as i32);
         let Some(layer) = Pixmap::new(lw.max(1), lh.max(1)) else { return w };
         // draw the text alone into a layer to get its shape
         let saved = std::mem::replace(&mut self.px, layer);
@@ -1176,7 +1217,7 @@ impl Gfx {
         let a = |xx: i32, yy: i32| -> f32 {
             if xx < 0 || yy < 0 || xx >= lw as i32 || yy >= lh as i32 { 0.0 } else { layer.data()[((yy * lw as i32 + xx) * 4 + 3) as usize] as f32 / 255.0 }
         };
-        let d = (size / 40.0).round().max(1.0) as i32; // bevel depth
+        let d = (scaled(size) / 40.0).round().max(1.0) as i32; // bevel depth
         let (tr, tg, tb) = (((tint >> 16) & 255) as f32, ((tint >> 8) & 255) as f32, (tint & 255) as f32);
         let (pw, ph) = (self.px.width() as i32, self.px.height() as i32);
         let data = self.px.data_mut();

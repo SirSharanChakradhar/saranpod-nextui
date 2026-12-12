@@ -923,8 +923,13 @@ fn draw_home(g: &mut Gfx, app: &mut App) {
     let date = fmt_date(app.cfg.datefmt);
     if !app.cfg.tiles {
         g.glass(mx, my, mw, 116.0, 36.0);
-        let title = g.fit(F::Bold, 44.0, &app.cfg.title, mw - 60.0);
-        g.glass_text(F::Bold, 44.0, &title, mx + mw / 2.0, my + 62.0, 0xffffffff, Align::Center);
+        // shrink a long title (or large text) to fit before cutting it
+        let mut ts = 44.0;
+        while ts > 30.0 && g.fonts.width(F::Bold, ts, &app.cfg.title) > mw - 60.0 {
+            ts -= 2.0;
+        }
+        let title = g.fit(F::Bold, ts, &app.cfg.title, mw - 60.0);
+        g.glass_text(F::Bold, ts, &title, mx + mw / 2.0, my + 62.0, 0xffffffff, Align::Center);
         g.text(F::Med, 23.0, &date, mx + mw / 2.0, my + 94.0, 0x99ffffff, Align::Center);
         g.glass(mx, my + 132.0, mw, mh - 132.0, 36.0);
         for (i, (t, glyph, _, icon)) in MENU.iter().enumerate() {

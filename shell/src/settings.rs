@@ -98,6 +98,7 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
         ],
         "Display" => vec![
             Group { title: "Brightness", rows: vec![row("brightness", "Brightness", Ctl::Slider(st.brightness, 0, saranpod_hw::BRIGHTNESS_MAX))] },
+            Group { title: "Text", rows: vec![row("textsize", "Text size", Ctl::Popup(gfx::text_size(), gfx::TEXT_SIZES.iter().map(|t| t.0).collect(), vec![]))] },
             Group {
                 title: "Colour",
                 rows: vec![
@@ -316,6 +317,10 @@ fn choose(app: &mut App, key: &str, i: usize) {
                 set_default_music_app(a);
                 app.toast(&format!("Music opens {a}"));
             }
+        }
+        "textsize" => {
+            gfx::set_text_size(i);
+            app.toast(&format!("Text size: {}", gfx::TEXT_SIZES.get(i).map(|t| t.0).unwrap_or("Default")));
         }
         "look" => {
             if let Some(l) = gfx::LOOKS.get(i) {
