@@ -290,6 +290,66 @@ const KEY_PLAYCD: u16 = 200;
 const KEY_PAUSECD: u16 = 201;
 const KEY_MEDIA: u16 = 226;
 
+const BTN_THUMBL: u16 = 317; // the Brick's two light buttons
+const BTN_THUMBR: u16 = 318;
+
+/// Every process with its parent, from /proc.
+fn proc_tree() -> Vec<(i32, i32, String)> {
+    let mut v = vec![];
+    if let Ok(rd) = fs::read_dir("/proc") {
+        for e in rd.flatten() {
+            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let ppid = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
+            let cmd = fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default();
+            v.push((pid, ppid, cmd));
+        }
+    }
+    v
+}
+
+/// A light button pressed while an app (not Saran's Home, not a game) has the screen.
+/// Play/pause goes to the player; the others close the app, and Home opens on the
+/// matching screen (it reads the "led" line of /tmp/saranpod_resume when it starts).
+fn led_in_app(which: usize) {
+    let tree = proc_tree();
+    if !pids("saranpod-shell").is_empty() {
+        return; // Home has the screen: it handles the button itself
+    }
+    // the app: a pak run through saranpod-paks (games run an emulator and are left alone)
+    let Some(root) = tree.iter().find(|(_, _, c)| c.contains("saranpod-paks run")).map(|t| t.0) else { return };
+    let cfg = fs::read_to_string("/mnt/SDCARD/.userdata/tg5040/SaranPod/theme.cfg").unwrap_or_default();
+    let acts: Vec<usize> = cfg.lines().find_map(|l| l.strip_prefix("led=")).unwrap_or("0,1").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let act = acts.get(which).copied().unwrap_or(which);
+    match act {
+        3 => media_key(KEY_PLAYPAUSE),
+        5 => {}
+        _ => {
+            log(&format!("light button {}: closing the app for Home", which + 1));
+            let mut r = fs::read_to_string("/tmp/saranpod_resume").unwrap_or_default();
+            r.push_str(&format!("led={act}\n"));
+            let _ = fs::write("/tmp/saranpod_resume", r);
+            // the app and everything it started
+            let mut all = vec![root];
+            let mut i = 0;
+            while i < all.len() {
+                let p = all[i];
+                all.extend(tree.iter().filter(|t| t.1 == p).map(|t| t.0));
+                i += 1;
+            }
+            for p in &all {
+                unsafe { libc::kill(*p, libc::SIGTERM) };
+            }
+            std::thread::spawn(move || {
+                sleep(Duration::from_secs(2));
+                for p in &all {
+                    unsafe { libc::kill(*p, libc::SIGKILL) };
+                }
+            });
+        }
+    }
+}
+
 /// Send a headphone button to whatever is playing, through the media service.
 fn media_key(code: u16) {
     let cmd = match code {
@@ -433,6 +493,10 @@ fn daemon() {
                         hw::update(|s| s.jack = on);
                     }
                     (EV_KEY, KEY_NEXTSONG | KEY_PLAYPAUSE | KEY_PREVIOUSSONG | KEY_STOPCD | KEY_PLAYCD | KEY_PAUSECD | KEY_MEDIA) if ev.value == 1 => media_key(ev.code),
+                    (EV_KEY, BTN_THUMBL | BTN_THUMBR) if ev.value == 1 => {
+                        let which = (ev.code - BTN_THUMBL) as usize;
+                        std::thread::spawn(move || led_in_app(which));
+                    }
                     (EV_KEY, BTN_MENU) => menu = ev.value != 0,
                     (EV_KEY, BTN_SELECT) => select = ev.value != 0,
                     (EV_KEY, KEY_VOLUP | KEY_VOLDOWN) if ev.value <= 1 => {
@@ -643,6 +707,7 @@ fn main() {
             let s = hw::update(|s| s.brightness = level(a.get(1), s.brightness, hw::BRIGHTNESS_MAX));
             println!("brightness {}", s.brightness);
         }
+        Some("led") => led_in_app(a.get(1).and_then(|v| v.parse().ok()).unwrap_or(0)), // test a light button
         Some("cpu") => cpu(a.get(1).map(|s| s.as_str()).unwrap_or("auto")),
         Some("wifi") => {
             hw::update(|s| s.wifi = on(1));

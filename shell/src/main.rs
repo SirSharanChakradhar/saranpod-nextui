@@ -2268,6 +2268,10 @@ fn main() {
 
     // remember where we were (restored after an app / game / Music returns)
     let resume = std::fs::read_to_string("/tmp/saranpod_resume").unwrap_or_default();
+    // a light button's "led" line is used once
+    if resume.contains("led=") {
+        let _ = std::fs::write("/tmp/saranpod_resume", resume.lines().filter(|l| !l.starts_with("led=")).map(|l| format!("{l}\n")).collect::<String>());
+    }
     let mut app = App {
         sys,
         theme,
@@ -2313,6 +2317,14 @@ fn main() {
             Some(("page", "widgets")) => app.widgets = Some(wslots(app.cfg.clocks)[0].0),
             Some(("wsel", v)) => app.widgets = v.parse().ok(),
             Some(("cc", "1")) => app.cc = Some(0),
+            // a light button pressed in an app (sysd closed it): open what it asks for
+            Some(("led", v)) => match v.parse::<usize>().unwrap_or(9) {
+                0 => app.set = Some(settings::SetUi::at("System")),
+                1 => app.zone = Zone::Music,
+                2 => app.cc = Some(0),
+                4 => app.zone = Zone::Menu,
+                _ => {}
+            },
             Some(("lib", v)) => {
                 // came back from an app opened in the App Library: return there
                 let mut it = v.split(',').map(|x| x.parse::<usize>().ok());
