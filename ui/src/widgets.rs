@@ -124,7 +124,7 @@ pub fn status_bar(g: &mut Gfx, sys: &Sys, x0: f32, x1: f32, time: bool) {
         let pw = g.fonts.width(F::Med, 21.0, &t) + 58.0;
         let px = W as f32 / 2.0 - pw / 2.0;
         g.pill(px, 27.0, pw, 34.0, 17.0, 0x40000000);
-        g.glyph("headphones", px + 22.0, 44.0, 22.0, FG);
+        g.glyph(sys.audio_icon(), px + 22.0, 44.0, 22.0, FG);
         g.text(F::Med, 21.0, &t, px + 40.0, 51.5, FG, Align::Left);
     }
 }

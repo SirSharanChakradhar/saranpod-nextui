@@ -2,7 +2,7 @@
 use saranpod_hw as hw;
 
 pub struct Sys {
-    bt: std::cell::RefCell<(Option<std::time::Instant>, String)>,
+    bt: std::cell::RefCell<(Option<std::time::Instant>, String, String)>, // (when, name, MAC)
 }
 
 impl Sys {
@@ -31,6 +31,22 @@ impl Sys {
         }
     }
 
+    /// The icon of what is playing the sound: for Bluetooth, the one chosen for that device
+    /// in Settings > Bluetooth (headphones until one is chosen).
+    pub fn audio_icon(&self) -> &'static str {
+        let s = hw::load();
+        match s.sink {
+            hw::SINK_BLUETOOTH => {
+                self.bt_name();
+                let mac = self.bt.borrow().2.clone();
+                bt_icon(&mac)
+            }
+            hw::SINK_USB => "headphones",
+            _ if s.jack => "headphones",
+            _ => "speaker",
+        }
+    }
+
     /// Name of the connected Bluetooth audio device (cached for 10 s).
     fn bt_name(&self) -> String {
         let mut c = self.bt.borrow_mut();
@@ -41,9 +57,10 @@ impl Sys {
         // "> ACL 41:42:43:44:45:46 handle 1 state 1 lm MASTER"
         let mac = run("hcitool", &["con"]).split_whitespace().find(|w| w.len() == 17 && w.matches(':').count() == 5).map(String::from);
         let name = mac
-            .and_then(|m| run("bluetoothctl", &["info", &m]).lines().find_map(|l| l.trim().strip_prefix("Name: ").map(String::from)))
+            .as_ref()
+            .and_then(|m| run("bluetoothctl", &["info", m]).lines().find_map(|l| l.trim().strip_prefix("Name: ").map(String::from)))
             .unwrap_or_else(|| "Bluetooth".into());
-        *c = (Some(std::time::Instant::now()), name.clone());
+        *c = (Some(std::time::Instant::now()), name.clone(), mac.unwrap_or_default());
         name
     }
 
@@ -69,4 +86,25 @@ impl Sys {
         let _ = std::fs::write(format!("{p}/scaling_min_freq"), min_khz.to_string());
         let _ = std::fs::write(format!("{p}/scaling_max_freq"), max_khz.to_string());
     }
+}
+
+/// Icons a Bluetooth device can have: (glyph, shown as).
+pub const BT_ICONS: [(&str, &str); 6] = [("headphones", "Headphones"), ("earbuds", "Earbuds"), ("speaker", "Speaker"), ("car", "Car"), ("tv", "TV"), ("bluetooth", "Other")];
+
+const BT_ICON_FILE: &str = "/usr/saranpod/data/bt-icons";
+
+/// The icon chosen for a device (MAC), headphones if none.
+pub fn bt_icon(mac: &str) -> &'static str {
+    let txt = std::fs::read_to_string(BT_ICON_FILE).unwrap_or_default();
+    txt.lines()
+        .find_map(|l| l.split_once('=').filter(|(m, _)| m.eq_ignore_ascii_case(mac)).map(|(_, k)| k.trim().to_string()))
+        .and_then(|k| BT_ICONS.iter().find(|i| i.0 == k).map(|i| i.0))
+        .unwrap_or("headphones")
+}
+
+pub fn set_bt_icon(mac: &str, icon: &str) {
+    let txt = std::fs::read_to_string(BT_ICON_FILE).unwrap_or_default();
+    let mut lines: Vec<String> = txt.lines().filter(|l| !l.split_once('=').is_some_and(|(m, _)| m.eq_ignore_ascii_case(mac))).map(String::from).collect();
+    lines.push(format!("{mac}={icon}"));
+    let _ = std::fs::write(BT_ICON_FILE, lines.join("\n"));
 }

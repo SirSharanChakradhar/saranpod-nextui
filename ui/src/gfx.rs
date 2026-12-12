@@ -1152,6 +1152,28 @@ impl Gfx {
                     self.px.draw_pixmap((cx - o) as i32, (cy - o) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
                 }
             }
+            "earbuds" => {
+                // two buds: a round head with a stem, mirrored
+                for side in [-1.0f32, 1.0] {
+                    let bx = cx + side * s * 0.2;
+                    self.circle(bx, cy - s * 0.12, s * 0.15, c);
+                    self.pill(bx - s * 0.05 + side * s * 0.04, cy - s * 0.1, s * 0.1, s * 0.42, s * 0.05, c);
+                }
+            }
+            "car" => {
+                // body, cabin and two wheels
+                self.pill(cx - s * 0.42, cy - s * 0.04, s * 0.84, s * 0.26, s * 0.08, c);
+                let mut pb = PathBuilder::new();
+                pb.move_to(cx - s * 0.28, cy - s * 0.02);
+                pb.line_to(cx - s * 0.18, cy - s * 0.24);
+                pb.line_to(cx + s * 0.18, cy - s * 0.24);
+                pb.line_to(cx + s * 0.28, cy - s * 0.02);
+                pb.close();
+                self.fill_path(pb, c);
+                for wx in [-0.24f32, 0.24] {
+                    self.circle(cx + s * wx, cy + s * 0.24, s * 0.1, c);
+                }
+            }
             "headphones" => {
                 let mut pb = PathBuilder::new();
                 let r = s * 0.36;

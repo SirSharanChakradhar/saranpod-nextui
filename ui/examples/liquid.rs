@@ -14,6 +14,9 @@ fn main() {
     g.glass(190.0, 590.0, 500.0, 100.0, 50.0);
     g.text(F::Bold, 80.0, "4:16", 165.0, 215.0, 0xffffffff, Align::Center);
     g.text(F::Semi, 30.0, "Closer (feat. Halsey)", 360.0, 130.0, 0xffffffff, Align::Left);
+    for (i, k) in ["headphones", "earbuds", "speaker", "car", "tv", "bluetooth"].iter().enumerate() {
+        g.glyph(k, 400.0 + i as f32 * 90.0, 230.0, 60.0, 0xffffffff);
+    }
     let mut b = g.px.data().to_vec();
     b.chunks_exact_mut(4).for_each(|p| p[3] = 255);
     image::RgbaImage::from_raw(g.px.width(), g.px.height(), b).unwrap().save(&a[3]).unwrap();

@@ -1729,13 +1729,13 @@ fn draw_widget(g: &mut Gfx, app: &mut App, kind: &str, x: f32, y: f32, w: f32, h
         "status" => {
             // everything at a glance: a row each for battery, Wi-Fi, sound and storage
             let (pct, chg) = app.sys.battery();
-            let (kind, name) = app.sys.audio_out();
+            let (_, name) = app.sys.audio_out();
             let wifi = app.sys.wifi();
             let free = if st.sd_total > 0.0 { format!("{} GB free", gb(st.sd_free)) } else { "No SD card".into() };
             let rows: [(&str, String, String, u32); 4] = [
                 ("bolt", "Battery".into(), if chg { format!("{pct}% · charging") } else { format!("{pct}%") }, if pct <= 20 && !chg { 0xffff3b30 } else { c(0xff34c759) }),
                 ("wifi", "Wi-Fi".into(), if wifi { if st.ip.is_empty() { "Connected".into() } else { st.ip.clone() } } else { "Off".into() }, if wifi { c(0xff0a84ff) } else { 0x33ffffff }),
-                (if kind == "bluetooth" { "bluetooth" } else if kind == "headphones" { "headphones" } else { "speaker" }, "Sound".into(), name.clone(), c(0xff5e5ce6)),
+                (app.sys.audio_icon(), "Sound".into(), name.clone(), c(0xff5e5ce6)),
                 ("server", "Storage".into(), free, c(0xffff9f0a)),
             ];
             let n = if h < 260.0 { 2 } else { 4 };
@@ -2012,7 +2012,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
     g.battery(x1 - 56.0, 100.0, pct, chg, 0xffffffff);
     let (rk, rn) = app.sys.audio_out();
     if rk == "headphones" || rk == "bluetooth" {
-        g.glyph(rk, x1 - 92.0, 100.0, 26.0, 0xffffffff);
+        g.glyph(app.sys.audio_icon(), x1 - 92.0, 100.0, 26.0, 0xffffffff);
     }
 
     for (i, &(id, x, y, w, h)) in items.iter().enumerate() {
@@ -2064,7 +2064,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
                     None => g.pill(ax, ay, asz, asz, 16.0, 0x33ffffff),
                 }
                 g.circle(x + w - 52.0, y + 52.0, 28.0, 0x33ffffff);
-                g.glyph(rk, x + w - 52.0, y + 52.0, 28.0, if rk == "speaker" { 0xffffffff } else { blue });
+                g.glyph(app.sys.audio_icon(), x + w - 52.0, y + 52.0, 28.0, if rk == "speaker" { 0xffffffff } else { blue });
                 let (t, a) = match &ms.song {
                     Some(sg) => (sg.title.clone(), sg.artist.clone()),
                     None => ("Not Playing".into(), String::new()),
@@ -2086,7 +2086,7 @@ fn draw_cc(g: &mut Gfx, app: &mut App, sel: usize) {
             "audio" => {
                 g.glass(x, y, w, h, r);
                 g.circle(x + h / 2.0, y + h / 2.0, 42.0, 0xf2ffffff);
-                g.glyph(rk, x + h / 2.0, y + h / 2.0, 40.0, if rk == "speaker" || noir { 0xff1c1c1e } else { 0xffff375f });
+                g.glyph(app.sys.audio_icon(), x + h / 2.0, y + h / 2.0, 40.0, if rk == "speaker" || noir { 0xff1c1c1e } else { 0xffff375f });
                 let n = g.fit(F::Semi, 22.0, &rn, w - h - 20.0);
                 g.text(F::Semi, 22.0, &n, x + h + 6.0, y + h / 2.0 - 2.0, 0xffffffff, Align::Left);
                 g.text(F::Med, 17.0, "Audio output", x + h + 6.0, y + h / 2.0 + 24.0, 0xb3ffffff, Align::Left);

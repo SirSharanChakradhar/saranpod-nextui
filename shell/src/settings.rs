@@ -117,6 +117,20 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
                 let b = bt::STATE.lock().unwrap();
                 let mine: Vec<SRow> = b.devs.iter().filter(|d| d.paired).map(|d| row(bt::key(&d.mac), d.label(), Ctl::Button(d.status(&b.busy)))).collect();
                 groups.push(Group { title: "My devices", rows: if mine.is_empty() { vec![info("None yet", "")] } else { mine } });
+                // the icon each device shows everywhere (status bar, Now Playing, Home, Control Centre)
+                let icons: Vec<SRow> = b
+                    .devs
+                    .iter()
+                    .filter(|d| d.paired)
+                    .map(|d| {
+                        let cur = saranpod_ui::sys::bt_icon(&d.mac);
+                        let i = saranpod_ui::sys::BT_ICONS.iter().position(|k| k.0 == cur).unwrap_or(0);
+                        row(log_key(&format!("bticon:{}", d.mac)), d.label(), Ctl::Popup(i, saranpod_ui::sys::BT_ICONS.iter().map(|k| k.1).collect(), vec![]))
+                    })
+                    .collect();
+                if !icons.is_empty() {
+                    groups.push(Group { title: "Device icons", rows: icons });
+                }
                 let mut other: Vec<SRow> = vec![row("bt-scan", "Search for devices", Ctl::Button(if b.scanning { "Searching…".into() } else { "Search".into() }))];
                 other.extend(b.devs.iter().filter(|d| !d.paired && d.named()).map(|d| row(bt::key(&d.mac), d.label(), Ctl::Button(d.status(&b.busy)))));
                 groups.push(Group { title: "Other devices", rows: other });
@@ -359,6 +373,13 @@ fn music_app_index() -> usize {
 }
 
 fn choose(app: &mut App, key: &str, i: usize) {
+    if let Some(mac) = key.strip_prefix("log:bticon:") {
+        if let Some(ic) = saranpod_ui::sys::BT_ICONS.get(i) {
+            saranpod_ui::sys::set_bt_icon(mac, ic.0);
+            app.toast(&format!("Icon: {}", ic.1));
+        }
+        return;
+    }
     match key {
         "datefmt" => {
             app.cfg.datefmt = i;

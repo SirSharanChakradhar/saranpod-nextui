@@ -142,7 +142,7 @@ fn route(g: &mut Gfx, sys: &Sys, cx: f32, cy: f32) {
     let w = g.fonts.width(F::Semi, 19.0, &rn) + 64.0;
     hit(Act::Route, cx - w / 2.0, cy - 20.0, w, 40.0);
     g.pill(cx - w / 2.0, cy - 20.0, w, 40.0, 20.0, 0x26ffffff);
-    g.glyph(rk, cx - w / 2.0 + 24.0, cy, 20.0, c);
+    g.glyph(sys.audio_icon(), cx - w / 2.0 + 24.0, cy, 20.0, c);
     g.text(F::Semi, 19.0, &rn, cx - w / 2.0 + 44.0, cy + 7.0, c, Align::Left);
 }
 
@@ -435,10 +435,10 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             hit(Act::Volume, x, vy - 22.0, w, 44.0);
             bar(g, l, vy - 2.0, r - l, 4.0, sys.volume() as f32 / 20.0, 0x26ffffff, 0xffffffff, 0.0);
             // where it plays, small and grey
-            let (rk, rn) = sys.audio_out();
+            let (_, rn) = sys.audio_out();
             let rn = g.fit(F::Med, 19.0, &rn, cw - 200.0);
             let tw = g.fonts.width(F::Med, 19.0, &rn);
-            g.glyph(rk, wf / 2.0 - tw / 2.0 - 16.0, cy0 + ch + 42.0, 20.0, 0x99ffffff);
+            g.glyph(sys.audio_icon(), wf / 2.0 - tw / 2.0 - 16.0, cy0 + ch + 42.0, 20.0, 0x99ffffff);
             g.text(F::Med, 19.0, &rn, wf / 2.0 + 4.0, cy0 + ch + 49.0, 0x99ffffff, Align::Center);
         }
         // ---- Cover: the artwork fills the screen, details over a dark fade (iOS 27 hero)
@@ -591,8 +591,8 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             bar(g, 52.0, 602.0, wf - 104.0, 11.0, frac(st), 0x33ffffff, 0xffd3e2f0, 0.0);
             hit(Act::Seek, 44.0, 588.0, wf - 88.0, 40.0);
             // where it's playing, lyrics, up next
-            let (rk, rn) = sys.audio_out();
-            g.glyph(if rk == "speaker" { "speaker" } else { rk }, 70.0, 690.0, 34.0, 0xccffffff);
+            let (_, rn) = sys.audio_out();
+            g.glyph(sys.audio_icon(), 70.0, 690.0, 34.0, 0xccffffff);
             let r = g.fit(F::Med, 28.0, &rn, 640.0);
             let rw = g.text(F::Med, 28.0, &r, 104.0, 700.0, 0xccffffff, Align::Left);
             hit(Act::Route, 44.0, 668.0, rw + 72.0, 44.0);
@@ -632,8 +632,8 @@ fn draw_style(g: &mut Gfx, sys: &Sys, style: usize, np: &Np) {
             g.skip(c - 140.0, cyy, 58.0, 0xffffffff, false);
             if st.playing { g.pause(c, cyy, 64.0, 0xffffffff) } else { g.play(c + 5.0, cyy, 66.0, 0xffffffff) }
             g.skip(c + 140.0, cyy, 58.0, 0xffffffff, true);
-            let (rk, _) = sys.audio_out();
-            g.glyph(if rk == "speaker" { "speaker" } else { rk }, cx0 + cw - 96.0, cyy, 40.0, 0x99ffffff);
+
+            g.glyph(sys.audio_icon(), cx0 + cw - 96.0, cyy, 40.0, 0x99ffffff);
             badge(g, np, wf / 2.0, cy0 + ch + 54.0);
         }
         // ---- Card: square dark music card
