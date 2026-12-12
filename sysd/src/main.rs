@@ -281,6 +281,27 @@ const EV_SW: u16 = 5;
 const SW_HEADPHONE: u16 = 2;
 const KEY_VOLDOWN: u16 = 114;
 const KEY_VOLUP: u16 = 115;
+// headphone buttons: Bluetooth (AVRCP, a uinput device bluetoothd adds) and the wired jack
+const KEY_NEXTSONG: u16 = 163;
+const KEY_PLAYPAUSE: u16 = 164;
+const KEY_PREVIOUSSONG: u16 = 165;
+const KEY_STOPCD: u16 = 166;
+const KEY_PLAYCD: u16 = 200;
+const KEY_PAUSECD: u16 = 201;
+const KEY_MEDIA: u16 = 226;
+
+/// Send a headphone button to whatever is playing, through the media service.
+fn media_key(code: u16) {
+    let cmd = match code {
+        KEY_NEXTSONG => "next",
+        KEY_PREVIOUSSONG => "prev",
+        KEY_PLAYCD => "play",
+        KEY_PAUSECD | KEY_STOPCD => "pause",
+        _ => "toggle",
+    };
+    eprintln!("headphone button: {cmd}");
+    let _ = std::process::Command::new("/usr/saranpod/bin/saranpod-media").arg(cmd).spawn().map(|mut c| std::thread::spawn(move || c.wait()));
+}
 const BTN_SELECT: u16 = 314;
 const BTN_MENU: u16 = 316;
 
@@ -403,6 +424,7 @@ fn daemon() {
                         let on = ev.value != 0;
                         hw::update(|s| s.jack = on);
                     }
+                    (EV_KEY, KEY_NEXTSONG | KEY_PLAYPAUSE | KEY_PREVIOUSSONG | KEY_STOPCD | KEY_PLAYCD | KEY_PAUSECD | KEY_MEDIA) if ev.value == 1 => media_key(ev.code),
                     (EV_KEY, BTN_MENU) => menu = ev.value != 0,
                     (EV_KEY, BTN_SELECT) => select = ev.value != 0,
                     (EV_KEY, KEY_VOLUP | KEY_VOLDOWN) if ev.value <= 1 => {
