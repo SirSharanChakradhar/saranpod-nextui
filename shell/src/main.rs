@@ -543,8 +543,8 @@ const DOCK_MAX: usize = 5;
 impl Cfg {
     /// The dock's apps (launch.sh): pinned ones, then recently opened ones that still exist.
     fn dock_list(&self) -> Vec<String> {
-        // List style already lists everything: no dock there
-        if !self.tiles {
+        // Tiles style has no dock (the user's choice); List style keeps it
+        if self.tiles {
             return vec![];
         }
         let mut v: Vec<String> = self.pins.clone();
