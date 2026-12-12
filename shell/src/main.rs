@@ -6,6 +6,7 @@ mod adb;
 mod apps;
 mod logs;
 mod settings;
+mod tasks;
 
 use saranpod_ui::gfx::{self, Align, F, Gfx, H, W};
 use saranpod_ui::ipc::{self, State};

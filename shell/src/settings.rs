@@ -18,7 +18,7 @@ const CATS: [(&str, &str, u32); 10] = [
     ("Home Screen", "apps", 0xffff9f0a),
     ("Battery", "bolt", 0xff30d158),
     ("Sharing", "laptop", 0xff0a84ff),
-    ("Logs", "memo", 0xff636366),
+    ("System", "sliders", 0xff636366),
     ("About", "info", 0xff8e8e93),
 ];
 
@@ -50,6 +50,7 @@ pub struct SetUi {
     preview: Option<(String, Pixmap)>, // style preview picture, and what it shows
     kb: Option<(&'static str, Keyboard)>, // the on-screen keyboard, and the setting it writes
     viewer: Option<crate::logs::Viewer>,  // a log open full screen
+    confirm: Option<(String, std::time::Instant)>, // a task waiting for a second A
 }
 
 /// A row key for a log: "log:<path>", made once per path.
@@ -76,9 +77,27 @@ fn page(app: &App, cat: usize) -> Vec<Group> {
     let st = saranpod_hw::load();
     let (out_kind, out_name) = app.sys.audio_out();
     match CATS[cat].0 {
-        "Logs" => {
-            let rows = crate::logs::list().into_iter().map(|l| row(log_key(&l.path), l.name.clone(), Ctl::Button(l.info()))).collect();
-            vec![Group { title: "Newest first · A to read", rows }]
+        "System" => {
+            use crate::tasks::Kind;
+            let confirm = app.set.as_ref().and_then(|u| u.confirm.clone()).filter(|(_, t)| t.elapsed().as_secs() < 3).map(|(k, _)| k);
+            let running = crate::tasks::list()
+                .into_iter()
+                .map(|t| {
+                    let ctl = match t.kind {
+                        Kind::App | Kind::Service if confirm.as_deref() == Some(t.key.as_str()) => {
+                            Ctl::Button(if t.kind == Kind::App { "Press A again to stop".into() } else { "Press A again to restart".into() })
+                        }
+                        Kind::App | Kind::Service => Ctl::Button(t.info()),
+                        _ => Ctl::Info(t.info()),
+                    };
+                    row(log_key(&t.key), t.name, ctl)
+                })
+                .collect();
+            let logs = crate::logs::list().into_iter().map(|l| row(log_key(&l.path), l.name.clone(), Ctl::Button(l.info()))).collect();
+            vec![
+                Group { title: "Running · A stops an app or restarts a service", rows: running },
+                Group { title: "Logs · newest first", rows: logs },
+            ]
         }
         "Wi-Fi" => vec![
             Group { title: "", rows: vec![row("wifi", "Wi-Fi", Ctl::Toggle(st.wifi))] },
@@ -433,6 +452,18 @@ pub fn button(app: &mut App, b: u8) {
         (B_A, None) => match cur {
             Some((k, true, _)) => toggle(app, k),
             Some((_, _, Some(i))) => ui.popup = Some(i),
+            Some((k, false, None)) if k.starts_with("log:app:") || k.starts_with("log:svc:") => {
+                let key = &k[4..];
+                let again = ui.confirm.as_ref().is_some_and(|(c, t)| c == key && t.elapsed().as_secs() < 3);
+                if again {
+                    ui.confirm = None;
+                    if let Some(m) = crate::tasks::act(key) {
+                        app.toast(&m);
+                    }
+                } else {
+                    ui.confirm = Some((key.to_string(), std::time::Instant::now()));
+                }
+            }
             Some((k, false, None)) if k.starts_with("log:") => {
                 let path = &k[4..];
                 if let Some(l) = crate::logs::list().into_iter().find(|l| l.path == path) {
